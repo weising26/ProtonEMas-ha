@@ -153,6 +153,7 @@ def test_ebox_push_parses_topic_and_payload():
 class FakeEmas:
     def __init__(self):
         self.login_bodies: list[dict] = []
+        self.status_fails = False
 
     def app(self):
         app = web.Application()
@@ -186,6 +187,8 @@ class FakeEmas:
         if not self._authed(request):
             return web.Response(status=401)
         assert await request.json() == {"vin": "VIN123"}
+        if self.status_fails:  # what the real cloud answered for a live car
+            return web.json_response({"code": 500, "msg": "Server abnormal."})
         return web.json_response({"code": 200, "data": {"vin": "VIN123", "stateOfCharge": "80", "centralLockingStatus": 2}})
 
 
@@ -213,6 +216,11 @@ def test_emas_captcha_login_and_status(monkeypatch):
             vehicles = await api.vehicles()
             status = await api.vehicle_status(vehicles[0]["vin"])
             assert status["stateOfCharge"] == "80"
+            fake.status_fails = True
+            with pytest.raises(emas.EmasError) as failed:
+                await api.vehicle_status("VIN123")
+            assert not isinstance(failed.value, emas.EmasAuthError)  # retried later, not a re-auth
+            assert "Server abnormal. (code 500)" in str(failed.value)
             # token gone -> auth error, which Home Assistant turns into a re-auth prompt
             expired = emas.EmasApi(s, "dev1", token="old")
             with pytest.raises(emas.EmasAuthError):

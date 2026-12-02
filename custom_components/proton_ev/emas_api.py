@@ -109,7 +109,7 @@ class EmasApi:
     async def _data(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         payload = await self._request(method, path, body)
         if payload.get("code") != 200:
-            raise EmasError(f"{path}: {payload.get('msg') or payload.get('code')}")
+            raise EmasError(f"{path}: {payload.get('msg') or 'error'} (code {payload.get('code')})")
         return payload.get("data")
 
     # --- login ---------------------------------------------------------------

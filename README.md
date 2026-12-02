@@ -55,6 +55,21 @@ plus a poll every 60 s)
    `+60 12-345 6789` and `60123456789` all work.
    Add the integration twice to get both.
 
+### Charger pointed at another OCPP server
+
+The e.BOX entities come from the Proton charger cloud. If you point the charger's
+OCPP backend somewhere else (for example Home Assistant's own OCPP integration),
+the cloud stops hearing from it: the e.BOX app and these entities both show
+**Unavailable**, and only lifetime energy (stored in the cloud) remains. In that
+setup read the charger through the OCPP integration instead and only add the car here.
+
+### When the car cloud has a hiccup
+
+If `getVehicleStatus` fails (the cloud sometimes answers "Server abnormal."), the
+integration keeps the last known values and tries again on the next poll, like the
+app does. A warning with the cloud's error code goes to the log once. Car entities
+stay unavailable until the first status arrives.
+
 ### About the car login
 
 - The e.MAS cloud asks for a picture code on every password login, so Home

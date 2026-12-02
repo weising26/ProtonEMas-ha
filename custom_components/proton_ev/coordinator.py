@@ -126,19 +126,40 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             update_interval=timedelta(seconds=interval),
         )
         self.api = api
+        self._status_failing: set[str] = set()
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         if not self.api.token:
             raise ConfigEntryAuthFailed("not logged in")
         try:
+            vehicles = await self.api.vehicles()
             data: dict[str, dict[str, Any]] = {}
-            for vehicle in await self.api.vehicles():
+            for vehicle in vehicles:
                 vin = vehicle.get("vin")
                 if not vin:
                     continue
-                data[vin] = {"vehicle": vehicle, "status": await self.api.vehicle_status(vin)}
+                data[vin] = {"vehicle": vehicle, **await self._status(vin)}
         except EmasAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except EmasError as err:
             raise UpdateFailed(str(err)) from err
         return data
+
+    async def _status(self, vin: str) -> dict[str, Any]:
+        """Like the app, a failed status refresh keeps the last good status and tries again next poll."""
+        previous = ((self.data or {}).get(vin) or {}).get("status") or {}
+        try:
+            status = await self.api.vehicle_status(vin)
+        except EmasAuthError:
+            raise
+        except EmasError as err:
+            if vin not in self._status_failing:
+                self._status_failing.add(vin)
+                _LOGGER.warning(
+                    "e.MAS car status unavailable, keeping the last known values and retrying: %s", err
+                )
+            return {"status": previous, "status_error": str(err)}
+        if vin in self._status_failing:
+            self._status_failing.discard(vin)
+            _LOGGER.info("e.MAS car status is back")
+        return {"status": status, "status_error": None}

@@ -63,4 +63,5 @@ class EmasEntity(CoordinatorEntity[EmasCoordinator]):
 
     @property
     def available(self) -> bool:
-        return super().available and self._vin in (self.coordinator.data or {})
+        # Unavailable until the cloud has returned a status at least once.
+        return super().available and bool(self._status)
