@@ -153,6 +153,12 @@ def _field(key: str) -> Callable[[dict[str, Any]], float | None]:
     return lambda status: num(status.get(key))
 
 
+def _battery(status: dict[str, Any]) -> float | None:
+    """The app's status model has both; the e.MAS 7 sends only powerBatteryLevel."""
+    value = num(status.get("stateOfCharge"))
+    return value if value is not None else num(status.get("powerBatteryLevel"))
+
+
 def _range(status: dict[str, Any]) -> float | None:
     value = num(status.get("distanceToEmptyOnBatteryOnly"))
     return value if value is not None else num(status.get("distanceToEmpty"))
@@ -169,7 +175,7 @@ EMAS_SENSORS: tuple[EmasSensorDescription, ...] = (
     EmasSensorDescription(
         key="battery", translation_key="battery",
         device_class=SensorDeviceClass.BATTERY, state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=PERCENTAGE, value_fn=_field("stateOfCharge"),
+        native_unit_of_measurement=PERCENTAGE, value_fn=_battery,
     ),
     EmasSensorDescription(
         key="range", translation_key="range",

@@ -22,15 +22,17 @@ from .const import (
     CONF_PIN_MD5,
     CONF_PUSH_APP_SECRET,
     CONF_PUSH_DEVICE_ID,
+    CONF_PUSH_INSTALL_ID,
     CONF_PUSH_MQTT_PASSWORD,
     CONF_PUSH_UNIQUELY_ID,
     DOMAIN,
     EBOX_CHARGING_CODES,
+    EMAS_ERR_DUPLICATE_DEVICE,
     EMAS_MQTT_DEFAULT_KEEPALIVE,
     EMAS_NOTIFY_VEHICLE_LABEL,
     EVENT_EMAS_MESSAGE,
 )
-from .ebox_api import EboxApi, EboxAuthError, EboxError, EboxPush
+from .ebox_api import EboxApi, EboxAuthError, EboxError, EboxPush, ebox_result
 from .emas_api import EmasApi, EmasAuthError, EmasError, push_device_info
 from .emas_push import EmasPush
 
@@ -54,7 +56,8 @@ def _owner_key(item: dict[str, Any]) -> str | None:
 class EboxCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     """Polls the charger cloud; MQTT pushes update it between polls.
 
-    data = {device_id: {"device": {...}, "charging": {...}, "total_energy": float | None}}
+    data = {device_id: {"device": {...}, "charging": {...}, "total_energy": float | None,
+                        "settings": {...} | None, "load_balance": {...} | None}}
     """
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, api: EboxApi, interval: int) -> None:
@@ -64,6 +67,10 @@ class EboxCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         )
         self.api = api
         self._push: EboxPush | None = None
+        self._command_lock = asyncio.Lock()
+        self._refresh_unsubs: list[Callable[[], None]] = []
+        # {device_id: {"command", "sent_at", "result"?, "result_ok"?, "result_at"?}}
+        self.last_command: dict[str, dict[str, Any]] = {}
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         try:
@@ -79,16 +86,59 @@ class EboxCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 info = await self.api.charging_info(dev_id)
                 own = owner.get(str(dev.get("deviceNumber"))) or owner.get(str(dev_id)) or {}
                 total = own.get("deviceTotalElectricity")
+                previous = (self.data or {}).get(str(dev_id)) or {}
                 data[str(dev_id)] = {
                     "device": dev,
                     "charging": info,
                     "total_energy": float(total) if total not in (None, "") else None,
+                    "settings": await self._optional(self.api.equip_parameters(dev_id), previous.get("settings")),
+                    "load_balance": await self._optional(self.api.load_balance(dev_id), previous.get("load_balance")),
                 }
         except EboxAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except EboxError as err:
             raise UpdateFailed(str(err)) from err
         return data
+
+    @staticmethod
+    async def _optional(call: Any, previous: Any) -> Any:
+        """Settings pages: a failure keeps what was read before instead of failing the poll."""
+        try:
+            return await call
+        except EboxAuthError:
+            raise
+        except EboxError as err:
+            _LOGGER.debug("e.BOX setting unavailable: %s", err)
+            return previous
+
+    async def async_command(self, device_id: str, name: str, call: Callable[[], Any]) -> None:
+        """Send one charger command; its result arrives on MQTT, then status is re-read."""
+        if self._command_lock.locked():
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_busy")
+        async with self._command_lock:
+            try:
+                await call()
+            except EboxError as err:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="charger_command_failed",
+                    translation_placeholders={"error": str(err)},
+                ) from err
+            _LOGGER.info("e.BOX command %s accepted by the cloud", name)
+            self.last_command[device_id] = {"command": name, "sent_at": dt_util.utcnow()}
+        self.cancel_refreshes()
+
+        @callback
+        def _refresh(_now: Any) -> None:
+            self.hass.async_create_task(self.async_request_refresh())
+
+        # The app waits 10 s for the charger before re-reading.
+        self._refresh_unsubs = [async_call_later(self.hass, delay, _refresh) for delay in (10, 30)]
+
+    @callback
+    def cancel_refreshes(self) -> None:
+        for unsub in self._refresh_unsubs:
+            unsub()
+        self._refresh_unsubs = []
 
     async def async_start_push(self) -> None:
         """Connect to the app's MQTT broker for instant status changes."""
@@ -109,7 +159,34 @@ class EboxCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             self._push = None
 
     @callback
-    def _handle_push(self, device_number: str, msg: dict[str, Any]) -> None:
+    def _handle_push(self, device_number: str, kind: str, msg: dict[str, Any]) -> None:
+        if kind != "connectorState":
+            self._handle_result(device_number, kind, msg)
+            return
+        self._handle_connector_state(device_number, msg)
+
+    @callback
+    def _handle_result(self, device_number: str, kind: str, msg: dict[str, Any]) -> None:
+        """A charger's answer to a command, read the way the app's pages read it."""
+        ok, text = ebox_result(kind, msg)
+        log = _LOGGER.warning if ok is False else _LOGGER.info
+        log("e.BOX %s for %s: %s", kind, device_number, text or msg)
+        for dev_id, entry in (self.data or {}).items():
+            if str(entry["device"].get("deviceNumber")) == device_number and dev_id in self.last_command:
+                self.last_command[dev_id] = {
+                    **self.last_command[dev_id],
+                    "result": text or kind, "result_ok": ok, "result_at": dt_util.utcnow(),
+                }
+        self.hass.bus.async_fire(
+            EVENT_EMAS_MESSAGE,
+            {"charger": device_number, "kind": kind, "ok": ok, "text": text, "content": msg},
+        )
+        self.async_update_listeners()
+        if kind in ("startTransaction", "stopTransaction", "setPlugAndChargeResult", "setLoadBalanceResult"):
+            self.hass.async_create_task(self.async_request_refresh())
+
+    @callback
+    def _handle_connector_state(self, device_number: str, msg: dict[str, Any]) -> None:
         """Apply a connectorState message the same way the app's control page does."""
         if not self.data or msg.get("connectorSerial") != 1:
             return
@@ -200,22 +277,40 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             return
         device_id = entry.data.get(CONF_PUSH_DEVICE_ID)
         uniquely_id = entry.data.get(CONF_PUSH_UNIQUELY_ID) or uuid.uuid4().hex
+        install_id = entry.data.get(CONF_PUSH_INSTALL_ID) or uuid.uuid4().hex
         try:
             if not device_id:
-                info = push_device_info(uniquely_id, uuid.uuid4().hex)
-                device_id = await self.api.push_device_id(info, app_secret)
+                device_id = await self.api.push_device_id(push_device_info(uniquely_id, install_id), app_secret)
                 _LOGGER.info("e.MAS push device registered")
-                self.hass.config_entries.async_update_entry(
-                    entry, data={**entry.data, CONF_PUSH_DEVICE_ID: device_id, CONF_PUSH_UNIQUELY_ID: uniquely_id}
-                )
+            if (device_id, uniquely_id, install_id) != (
+                entry.data.get(CONF_PUSH_DEVICE_ID), entry.data.get(CONF_PUSH_UNIQUELY_ID),
+                entry.data.get(CONF_PUSH_INSTALL_ID),
+            ):
+                self.hass.config_entries.async_update_entry(entry, data={
+                    **entry.data, CONF_PUSH_DEVICE_ID: device_id,
+                    CONF_PUSH_UNIQUELY_ID: uniquely_id, CONF_PUSH_INSTALL_ID: install_id,
+                })
         except EmasError as err:
             _LOGGER.warning("e.MAS command results disabled: push device registration failed: %s", err)
             return
         try:
+            # The app uploads its full device info, deviceId included, once it has one.
+            reply = await self.api.update_push_device(
+                push_device_info(uniquely_id, install_id, device_id), app_secret
+            )
+            _LOGGER.info("e.MAS push device info uploaded: %s", reply)
+        except EmasError as err:
+            _LOGGER.warning("e.MAS push device info upload failed (results may not arrive): %s", err)
+        try:
             await self.api.bind_push_device(device_id, uniquely_id)
         except EmasError as err:
-            # Listen anyway: the binding may still stand from an earlier start.
-            _LOGGER.warning("e.MAS push device could not be bound to your account (results may not arrive): %s", err)
+            if err.code == EMAS_ERR_DUPLICATE_DEVICE:
+                _LOGGER.debug("e.MAS push device already bound to your account")
+            else:
+                # Listen anyway: the binding may still stand from an earlier start.
+                _LOGGER.warning(
+                    "e.MAS push device could not be bound to your account (results may not arrive): %s", err
+                )
         try:
             keepalive = await self.api.push_heartbeat() or EMAS_MQTT_DEFAULT_KEEPALIVE
         except EmasError:

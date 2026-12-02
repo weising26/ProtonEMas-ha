@@ -2,7 +2,8 @@
 
 Read your **PROTON e.MAS** car and **e.BOX** home charger in Home Assistant.
 Built from what the official apps do (see "How it talks to the cloud" below).
-The charger is read-only. For the car it also offers a **low-risk set of remote
+The charger can start and stop charging, switch plug and charge, and set its
+charging current, like the e.BOX app. For the car it also offers a **low-risk set of remote
 controls**: lock and unlock, flash lights, horn + lights, A/C on/off with
 temperature, and start/stop charging. Remote start, windows and sunroof are not offered.
 
@@ -22,12 +23,20 @@ plus a poll every 60 s)
 | Session duration | |
 | Voltage / current L1 (L2, L3 disabled by default) | |
 | Error code | vendor error code, if any |
+| Charging (switch) | on = `remoteStartTransaction`, off = `remoteStopTransaction` (needs a running session); the charger's answer is in the `last_result` attribute |
+| Plug and charge (switch, config) | `setPlugAndCharge`; read from `queryEquipParameters` |
+| Charging current limit (number, config) | fixed-current mode only (`getLoadBalance` model 0): 6 A up to the charger's maximum; `setLoadBalance` (BYD-type models use the v2 call, like the app). Unavailable when the charger uses meter-based load balancing |
+
+The charger's answers arrive on the same MQTT connection (`<deviceNumber>/s2c/command/remoteStart`,
+`remoteStop`, `startTransaction`, `stopTransaction`, `setPlugAndChargeResult`,
+`setLoadBalanceResult`); a refusal is logged as a warning and every answer is fired as a
+`proton_ev_message` event.
 
 **e.MAS car** (one device per car, polled every 5 minutes)
 
 | Entity | Notes |
 |---|---|
-| Battery, Range, Odometer | |
+| Battery, Range, Odometer | battery = `stateOfCharge`, or `powerBatteryLevel` (what the e.MAS 7 sends) |
 | Charging state | the app's 16 states: not charging, AC / DC / DC fast / DC boost / wireless charging, AC heating, scheduled, stopped, completed, errors |
 | Charging, Plugged in, Time to full | plugged in = AC or DC gun connected |
 | Lock | "Unlocked" when the central lock isn't locked |
@@ -82,10 +91,13 @@ service. Home Assistant does the same:
 
 1. Once, it registers a push device (`/information/mobileSync/generateDeviceId`)
    and keeps its id in the config entry.
-2. On every start it binds that device to your account
-   (`/information/mobileSync/integrated/replenish`), like the app after login.
+2. On every start it uploads the full device info with that id
+   (`/information/mobileSync/updateDeviceInfo`) and binds the device to your account
+   (`/information/mobileSync/integrated/replenish`; "duplicate deviceId" means it is
+   already bound), like the app.
 3. It connects to `prodinfomq-atlas.acotech.my:55883` (MQTT 5 over TLS) with the
-   same broker login every copy of the app uses, and listens on
+   same broker login every copy of the app uses (session kept, 48-hour expiry, like
+   the app's HiveMQ client), and listens on
    `mobile/<deviceId>/message` and `mobile/<deviceId>/notify`.
 
 **Turning it on:** registration and the broker need two values that are the same in

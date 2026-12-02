@@ -293,11 +293,33 @@
     "switch": {
       "charging_control": {
         "name": "Charging control"
+      },
+      "charger_charging": {
+        "name": "Charging",
+        "state_attributes": {
+          "last_command": {
+            "name": "Last command"
+          },
+          "last_result": {
+            "name": "Charger's answer"
+          },
+          "last_result_at": {
+            "name": "Answered at"
+          }
+        }
+      },
+      "plug_and_charge": {
+        "name": "Plug and charge"
       }
     },
     "climate": {
       "air_conditioning": {
         "name": "Air conditioning"
+      }
+    },
+    "number": {
+      "charging_current_limit": {
+        "name": "Charging current limit"
       }
     }
   },
@@ -319,6 +341,12 @@
     },
     "not_plugged_in": {
       "message": "The car is not plugged in."
+    },
+    "no_charging_session": {
+      "message": "The charger has no charging session to stop."
+    },
+    "charger_command_failed": {
+      "message": "The charger cloud refused the command: {error}"
     }
   }
 }

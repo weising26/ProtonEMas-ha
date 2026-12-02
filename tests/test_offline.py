@@ -77,6 +77,7 @@ class FakeEbox:
         self.logins = 0
         self.expire_next = False
         self.seen_headers: list[dict] = []
+        self.calls: list[tuple[str, dict]] = []
 
     def app(self):
         app = web.Application()
@@ -101,6 +102,14 @@ class FakeEbox:
         if path == "device/v1/queryDeviceChargingInfo":
             assert body == {"id": 7}
             return web.json_response({"status": 0, "data": {"status": 3, "power": 6.9, "energy": 12.3, "chargingTime": 3600}})
+        if path in ("device/v1/remoteStartTransaction", "device/v1/remoteStopTransaction",
+                    "device/v1/setPlugAndCharge", "device/v1/setLoadBalance", "device/v2/setLoadBalance"):
+            self.calls.append((path, body))
+            return web.json_response({"status": 0, "data": None})
+        if path == "device/v1/queryEquipParameters":
+            return web.json_response({"status": 0, "data": {"turnOn": False, "modelCode": "X"}})
+        if path == "device/v1/getLoadBalance":
+            return web.json_response({"status": 0, "data": {"model": 0, "current": 16, "maxCurrent": 32}})
         return web.json_response({"status": 1, "code": "404", "msg": path})
 
 
@@ -141,13 +150,56 @@ def test_ebox_login_poll_and_relogin(monkeypatch):
 def test_ebox_push_parses_topic_and_payload():
     got = []
     loop = asyncio.new_event_loop()
-    push = ebox.EboxPush(loop, None, lambda n, p: got.append((n, p)))
+    push = ebox.EboxPush(loop, None, lambda n, k, p: got.append((n, k, p)))
     msg = types.SimpleNamespace(topic="EB001/s2c/command/connectorState", payload=json.dumps({"connectorSerial": 1, "connectorState": 3}).encode())
     push._handle_message(None, None, msg)
     push._handle_message(None, None, types.SimpleNamespace(topic="EB001/x", payload=b"not json"))
+    push._handle_message(None, None, types.SimpleNamespace(
+        topic="EB001/s2c/command/remoteStart", payload=json.dumps({"status": 1}).encode()))
     loop.call_soon(loop.stop)
     loop.run_forever()
-    assert got == [("EB001", {"connectorSerial": 1, "connectorState": 3})]
+    assert got == [
+        ("EB001", "connectorState", {"connectorSerial": 1, "connectorState": 3}),
+        ("EB001", "remoteStart", {"status": 1}),
+    ]
+
+
+def test_ebox_results_and_current_limits():
+    assert ebox.ebox_result("remoteStart", {"status": 1}) == (False, "charger rejected")
+    assert ebox.ebox_result("remoteStop", {"status": -1, "msg": "no order"}) == (False, "no order")
+    assert ebox.ebox_result("remoteStart", {"status": 0})[0] is None
+    assert ebox.ebox_result("setLoadBalanceResult", {"state": True}) == (True, "charging current set")
+    assert ebox.ebox_result("setPlugAndChargeResult", {"state": False}) == (False, "plug and charge not set")
+    assert ebox.ebox_result("startTransaction", {}) == (True, "charging started")
+    lb = {"model": 0, "current": 16, "maxCurrent": 32, "ratedCurrent": 32}
+    assert ebox.current_limits(lb, {"modelCode": "X"}) == (16, 32, False)
+    assert ebox.current_limits({**lb, "maxCurrent": 20}, {"modelCode": "AC007EHP30"}) == (20, 32, True)
+    assert ebox.current_limits({**lb, "model": 1}, None) is None and ebox.current_limits(None, None) is None
+
+
+def test_ebox_control_calls(monkeypatch):
+    fake = FakeEbox()
+
+    async def scenario(base):
+        monkeypatch.setattr(ebox, "EBOX_API_BASE", base + "btxny/")
+        async with aiohttp.ClientSession() as s:
+            api = ebox.EboxApi(s, "me@example.com", ebox.encrypt_password("pw"))
+            await api.start_charging(7)
+            await api.stop_charging(7, 99)
+            await api.set_plug_and_charge(7, True)
+            await api.set_current(7, 16, v2=False)
+            await api.set_current(7, 20, v2=True)
+            assert (await api.equip_parameters(7))["turnOn"] is False
+            assert (await api.load_balance(7))["maxCurrent"] == 32
+        assert fake.calls == [
+            ("device/v1/remoteStartTransaction", {"id": 7}),
+            ("device/v1/remoteStopTransaction", {"id": 7, "orderId": 99}),
+            ("device/v1/setPlugAndCharge", {"turnOn": True, "id": 7}),
+            ("device/v1/setLoadBalance", {"mode": 0, "id": 7, "current": 16}),
+            ("device/v2/setLoadBalance", {"id": 7, "current": 20}),
+        ]
+
+    run(_with_server(fake.app(), scenario))
 
 
 # --- e.MAS client against a fake server ---------------------------------------------------
@@ -190,6 +242,7 @@ class FakeEmas:
         app.router.add_get("/information/mobileLog/queryPageList", self.notices)
         app.router.add_get("/information/mobileSync/generateDeviceId", self.generate_device_id)
         app.router.add_post("/information/mobileSync/integrated/replenish", self.replenish)
+        app.router.add_get("/information/mobileSync/updateDeviceInfo", self.update_device_info)
         app.router.add_get("/information/mqttConfig/getHeartbeatTime", self.heartbeat)
         return app
 
@@ -197,9 +250,16 @@ class FakeEmas:
         self.device_info = decrypt_upload_id(request.headers["X-UPLOAD-ID"])
         return web.json_response({"code": 200, "data": {"deviceId": "PUSH-DEV-1"}})
 
+    async def update_device_info(self, request):
+        self.updated_info = decrypt_upload_id(request.headers["X-UPLOAD-ID"])
+        return web.json_response({"code": 200, "data": {}})
+
     async def replenish(self, request):
         self._sdk(request)
-        self.bound = await request.json()
+        body = await request.json()
+        if getattr(self, "bound", None) == body:
+            return web.json_response({"code": 170300403, "msg": "duplicate deviceId reported"})
+        self.bound = body
         return web.json_response({"code": 200, "data": None})
 
     async def heartbeat(self, request):
@@ -425,6 +485,11 @@ def test_emas_push_device_setup(monkeypatch):
             assert fake.device_info == info and fake.device_info["channel"] == "MQTT"
             await api.bind_push_device("PUSH-DEV-1", "uniq1")
             assert fake.bound == {"deviceId": "PUSH-DEV-1", "uniquelyId": "uniq1"}
+            with pytest.raises(emas.EmasError) as dup:
+                await api.bind_push_device("PUSH-DEV-1", "uniq1")
+            assert dup.value.code == const.EMAS_ERR_DUPLICATE_DEVICE
+            await api.update_push_device(emas.push_device_info("uniq1", "inst1", "PUSH-DEV-1"), TEST_APP_SECRET)
+            assert fake.updated_info["deviceId"] == "PUSH-DEV-1" and list(fake.updated_info)[-1] == "deviceId"
             assert await api.push_heartbeat() == 45
 
     run(_with_server(fake.app(), scenario))

@@ -37,7 +37,11 @@ ERR_SHOULD_LOGIN_WITH_OTP = 100002909
 
 
 class EmasError(Exception):
-    """Generic e.MAS API error."""
+    """Generic e.MAS API error; `code` is the cloud's error code when it sent one."""
+
+    def __init__(self, msg: str, code: int | None = None) -> None:
+        super().__init__(msg)
+        self.code = code
 
 
 class EmasAuthError(EmasError):
@@ -48,8 +52,7 @@ class EmasLoginError(EmasError):
     """The login itself was rejected; `code` is the server's error code."""
 
     def __init__(self, code: int | None, msg: str) -> None:
-        super().__init__(msg)
-        self.code = code
+        super().__init__(msg, code)
 
 
 def md5_hex(text: str) -> str:
@@ -167,7 +170,9 @@ class EmasApi:
     ) -> Any:
         payload = await self._request(method, path, body, sdk=sdk, params=params, headers=headers)
         if payload.get("code") != 200:
-            raise EmasError(f"{path}: {payload.get('msg') or 'error'} (code {payload.get('code')})")
+            raise EmasError(
+                f"{path}: {payload.get('msg') or 'error'} (code {payload.get('code')})", payload.get("code")
+            )
         return payload.get("data")
 
     # --- login ---------------------------------------------------------------
@@ -250,6 +255,13 @@ class EmasApi:
         if not device_id:
             raise EmasError("generateDeviceId returned no deviceId")
         return str(device_id)
+
+    async def update_push_device(self, device_info: dict[str, Any], app_secret: str) -> Any:
+        """Upload the full DeviceInfo, deviceId included (the app's updateToken step)."""
+        return await self._data(
+            "GET", "/information/mobileSync/updateDeviceInfo", sdk=True,
+            headers={"X-UPLOAD-ID": upload_id(device_info, app_secret)},
+        )
 
     async def bind_push_device(self, device_id: str, uniquely_id: str) -> None:
         """Tie the push device to the logged-in user, so the user's car messages go to it."""

@@ -20,7 +20,13 @@ import socket
 import ssl
 from typing import Any
 
-from .const import EMAS_MQTT_HOST, EMAS_MQTT_PORT, EMAS_MQTT_TOPICS, EMAS_MQTT_USERNAME
+from .const import (
+    EMAS_MQTT_HOST,
+    EMAS_MQTT_PORT,
+    EMAS_MQTT_SESSION_EXPIRY,
+    EMAS_MQTT_TOPICS,
+    EMAS_MQTT_USERNAME,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,6 +86,8 @@ class EmasPush:
     def start(self, device_id: str, password: str, keepalive: int) -> None:
         """Blocking: call from an executor."""
         import paho.mqtt.client as mqtt
+        from paho.mqtt.packettypes import PacketTypes
+        from paho.mqtt.properties import Properties
 
         self._topics = [t.format(device_id=device_id) for t in EMAS_MQTT_TOPICS]
         client = mqtt.Client(
@@ -98,7 +106,12 @@ class EmasPush:
         client.on_connect = self._handle_connect
         client.on_disconnect = self._handle_disconnect
         client.on_message = self._handle_message
-        client.connect_async(EMAS_MQTT_HOST, EMAS_MQTT_PORT, keepalive=keepalive, clean_start=True)
+        # Like the app (HiveMQ client): no clean start, session kept for 48 hours.
+        properties = Properties(PacketTypes.CONNECT)
+        properties.SessionExpiryInterval = EMAS_MQTT_SESSION_EXPIRY
+        client.connect_async(
+            EMAS_MQTT_HOST, EMAS_MQTT_PORT, keepalive=keepalive, clean_start=False, properties=properties
+        )
         client.loop_start()
         self._client = client
 
