@@ -19,6 +19,10 @@ CONF_ACCESS_TOKEN = "access_token"
 CONF_TOKEN_EXPIRES_AT = "token_expires_at"
 
 CONF_SCAN_INTERVAL = "scan_interval"
+CONF_PUSH_DEVICE_ID = "push_device_id"  # ACO push-service device id for the car-result channel
+CONF_PUSH_UNIQUELY_ID = "push_uniquely_id"
+CONF_PUSH_APP_SECRET = "push_app_secret"  # options; entered by the user, never in the repo
+CONF_PUSH_MQTT_PASSWORD = "push_mqtt_password"
 CONF_PIN_MD5 = "pin_md5"  # e.MAS remote-control PIN, kept only as the MD5 the cloud expects
 DEFAULT_EBOX_SCAN_INTERVAL = 60  # seconds; MQTT pushes live changes in between
 DEFAULT_EMAS_SCAN_INTERVAL = 300  # seconds
@@ -72,4 +76,14 @@ EMAS_APP_VERSION_CODE = "229"
 # Notification centre label for "Vehicle" messages (app: NotificationType.Vehicle);
 # remote-control results are reported to the phone and appear here.
 EMAS_NOTIFY_VEHICLE_LABEL = "1828712894096556033"
+
+# The app's push channel (ACO push SDK). Its app secret and broker password are the same
+# in every copy of the e.MAS app; they are not kept in this repository. You enter them
+# in the integration's Configure screen (CONF_PUSH_APP_SECRET / CONF_PUSH_MQTT_PASSWORD).
+EMAS_MQTT_HOST = "prodinfomq-atlas.acotech.my"
+EMAS_MQTT_PORT = 55883
+EMAS_MQTT_USERNAME = "Proton_e.Mas"
+EMAS_MQTT_TOPICS = ("mobile/{device_id}/message", "mobile/{device_id}/notify")
+EMAS_MQTT_DEFAULT_KEEPALIVE = 60  # seconds; the cloud's getHeartbeatTime overrides it
+EVENT_EMAS_MESSAGE = "proton_ev_message"
 CAPTCHA_FILENAME = "proton_ev_captcha.png"

@@ -51,11 +51,13 @@
     "step": {
       "init": {
         "title": "Options",
-        "description": "Car remote-control PIN: {pin_state}. If your e.MAS app asks for a PIN before remote commands, enter it here; it is checked once with the cloud and only its MD5 (the form the app sends) is stored. Leave it empty to keep the current one.",
+        "description": "Car remote-control PIN: {pin_state}. If your e.MAS app asks for a PIN before remote commands, enter it here; it is checked once with the cloud and only its MD5 (the form the app sends) is stored. Leave it empty to keep the current one. Command results (push channel): {push_state}. These two values are the same in every copy of the e.MAS app and are not shipped with this integration; enter them once to see the car's answer to each command. Leave them empty to keep what is saved.",
         "data": {
           "scan_interval": "Poll every (seconds)",
           "pin": "Remote-control PIN (car only)",
-          "clear_pin": "Remove the saved PIN"
+          "clear_pin": "Remove the saved PIN",
+          "push_app_secret": "Push app secret (car only)",
+          "push_mqtt_password": "Push broker password (car only)"
         }
       }
     },
@@ -201,6 +203,38 @@
           },
           "response": {
             "name": "Cloud response"
+          },
+          "result": {
+            "name": "Car's answer"
+          },
+          "result_code": {
+            "name": "Result code"
+          },
+          "result_at": {
+            "name": "Answered at"
+          },
+          "result_detail": {
+            "name": "Answer detail"
+          }
+        }
+      },
+      "last_message": {
+        "name": "Last car message",
+        "state_attributes": {
+          "connected": {
+            "name": "Push channel connected"
+          },
+          "subcategory": {
+            "name": "Type"
+          },
+          "category": {
+            "name": "Category"
+          },
+          "text": {
+            "name": "Text"
+          },
+          "content": {
+            "name": "Content"
           }
         }
       }
@@ -282,9 +316,6 @@
     },
     "reauth_needed": {
       "message": "The e.MAS sign-in has expired. Re-authenticate the integration, then try again."
-    },
-    "unlock_not_supported": {
-      "message": "Unlocking is not available from Home Assistant. Use the e.MAS app."
     },
     "not_plugged_in": {
       "message": "The car is not plugged in."

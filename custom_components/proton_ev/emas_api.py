@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import logging
+import time
 from typing import Any
 import uuid
 
@@ -61,6 +63,52 @@ def decode_captcha_image(img: str) -> bytes:
     return base64.b64decode(img)
 
 
+def upload_id(device_info: dict[str, Any], app_secret: str, ts: int | None = None) -> str:
+    """The push service's X-UPLOAD-ID header (ACO push SDK).
+
+    "timestamp=<s>;value=" + base64url (no padding) of AES/ECB/PKCS5 over the compact
+    DeviceInfo JSON, keyed with the app secret followed by the same timestamp.
+    """
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    ts = int(time.time()) if ts is None else ts
+    key = (app_secret + str(ts)).encode("utf-8")
+    data = json.dumps(device_info, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    padder = padding.PKCS7(128).padder()
+    data = padder.update(data) + padder.finalize()
+    enc = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+    value = base64.urlsafe_b64encode(enc.update(data) + enc.finalize()).decode().rstrip("=")
+    return f"timestamp={ts};value={value}"
+
+
+def push_device_info(uniquely_id: str, install_id: str, device_id: str | None = None) -> dict[str, Any]:
+    """DeviceInfo as the app's push SDK builds it (Moshi field order, nulls left out).
+
+    There is no FCM token: Home Assistant listens on the MQTT channel instead.
+    """
+    info: dict[str, Any] = {
+        "deviceToken": "",
+        "appVersion": EMAS_APP_VERSION_NAME,
+        "appVersionCode": int(EMAS_APP_VERSION_CODE),
+        "deviceSystem": "Android",
+        "deviceBrand": "HomeAssistant",
+        "deviceModel": "HomeAssistant",
+        "deviceSystemVersion": "14",
+        "deviceMac": "",
+        "country": "MY",
+        "lang": "en",
+        "fingerprintId": "",
+        "hardwareId": "",
+        "uniquelyId": uniquely_id,
+        "installId": install_id,
+        "channel": "MQTT",
+    }
+    if device_id:
+        info["deviceId"] = device_id
+    return info
+
+
 class EmasApi:
     """Thin async client. `token` is None until login succeeds."""
 
@@ -93,13 +141,13 @@ class EmasApi:
 
     async def _request(
         self, method: str, path: str, body: dict[str, Any] | None = None, *,
-        sdk: bool = False, params: dict[str, Any] | None = None,
+        sdk: bool = False, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         url = EMAS_API_BASE + path.lstrip("/")
         try:
             async with self._session.request(
                 method, url, json=body if method != "GET" else None, params=params,
-                headers=self._headers(sdk), timeout=TIMEOUT,
+                headers={**self._headers(sdk), **(headers or {})}, timeout=TIMEOUT,
             ) as resp:
                 if resp.status == 401:
                     raise EmasAuthError("token rejected (HTTP 401)")
@@ -115,9 +163,9 @@ class EmasApi:
 
     async def _data(
         self, method: str, path: str, body: dict[str, Any] | None = None, *,
-        sdk: bool = False, params: dict[str, Any] | None = None,
+        sdk: bool = False, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None,
     ) -> Any:
-        payload = await self._request(method, path, body, sdk=sdk, params=params)
+        payload = await self._request(method, path, body, sdk=sdk, params=params, headers=headers)
         if payload.get("code") != 200:
             raise EmasError(f"{path}: {payload.get('msg') or 'error'} (code {payload.get('code')})")
         return payload.get("data")
@@ -188,6 +236,36 @@ class EmasApi:
         if isinstance(data, dict):  # a page object instead of a bare list
             data = data.get("records") or data.get("list") or []
         return [n for n in data or [] if isinstance(n, dict)]
+
+
+    # --- push channel (where the car's command results arrive) ------------------
+
+    async def push_device_id(self, device_info: dict[str, Any], app_secret: str) -> str:
+        """Register a push device with the ACO push service; returns its deviceId."""
+        data = await self._data(
+            "GET", "/information/mobileSync/generateDeviceId", sdk=True,
+            headers={"X-UPLOAD-ID": upload_id(device_info, app_secret)},
+        )
+        device_id = data.get("deviceId") if isinstance(data, dict) else data
+        if not device_id:
+            raise EmasError("generateDeviceId returned no deviceId")
+        return str(device_id)
+
+    async def bind_push_device(self, device_id: str, uniquely_id: str) -> None:
+        """Tie the push device to the logged-in user, so the user's car messages go to it."""
+        await self._data(
+            "POST", "/information/mobileSync/integrated/replenish",
+            {"deviceId": device_id, "uniquelyId": uniquely_id}, sdk=True,
+        )
+
+    async def push_heartbeat(self) -> int | None:
+        """Keep-alive the app uses for the MQTT channel, in seconds."""
+        data = await self._data("GET", "/information/mqttConfig/getHeartbeatTime", sdk=True)
+        try:
+            value = int(data)
+        except (TypeError, ValueError):
+            return None
+        return value if 10 <= value <= 3600 else None
 
 
 def normalize_phone(value: str) -> str:

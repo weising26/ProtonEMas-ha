@@ -30,6 +30,7 @@ ebox = importlib.import_module("proton_ev.ebox_api")
 emas = importlib.import_module("proton_ev.emas_api")
 car = importlib.import_module("proton_ev.emas_status")
 ctl = importlib.import_module("proton_ev.emas_control")
+push = importlib.import_module("proton_ev.emas_push")
 
 
 def run(coro):
@@ -152,6 +153,25 @@ def test_ebox_push_parses_topic_and_payload():
 # --- e.MAS client against a fake server ---------------------------------------------------
 
 
+TEST_APP_SECRET = "made-up-test-secret-22"  # 22 chars like the real one; not the app's value
+
+
+def decrypt_upload_id(header: str) -> dict:
+    """Reverse of the push SDK's X-UPLOAD-ID, to check what HA sends."""
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    m = re.fullmatch(r"timestamp=(\d{10});value=([A-Za-z0-9_-]+)", header)
+    assert m, header
+    key = (TEST_APP_SECRET + m.group(1)).encode()
+    assert len(key) == 32
+    raw = base64.urlsafe_b64decode(m.group(2) + "=" * (-len(m.group(2)) % 4))
+    dec = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
+    unpadder = padding.PKCS7(128).unpadder()
+    data = unpadder.update(dec.update(raw) + dec.finalize()) + unpadder.finalize()
+    return json.loads(data)
+
+
 class FakeEmas:
     def __init__(self):
         self.login_bodies: list[dict] = []
@@ -168,7 +188,22 @@ class FakeEmas:
         app.router.add_post("/basic/vehicle/checkPinCode", self.check_pin)
         app.router.add_post("/iot/function/vehicleControl", self.control)
         app.router.add_get("/information/mobileLog/queryPageList", self.notices)
+        app.router.add_get("/information/mobileSync/generateDeviceId", self.generate_device_id)
+        app.router.add_post("/information/mobileSync/integrated/replenish", self.replenish)
+        app.router.add_get("/information/mqttConfig/getHeartbeatTime", self.heartbeat)
         return app
+
+    async def generate_device_id(self, request):
+        self.device_info = decrypt_upload_id(request.headers["X-UPLOAD-ID"])
+        return web.json_response({"code": 200, "data": {"deviceId": "PUSH-DEV-1"}})
+
+    async def replenish(self, request):
+        self._sdk(request)
+        self.bound = await request.json()
+        return web.json_response({"code": 200, "data": None})
+
+    async def heartbeat(self, request):
+        return web.json_response({"code": 200, "data": 45})
 
     async def captcha(self, request):
         return web.json_response({"code": 200, "data": {"uuid": "u-1", "img": "data:image/png;base64," + base64.b64encode(b"IMG").decode()}})
@@ -375,3 +410,39 @@ def test_emas_command_calls(monkeypatch):
             assert car.notice_time({"createTimeInt": 1796199330}) == car.notice_time(notices[0])
 
     run(_with_server(fake.app(), scenario))
+
+
+def test_emas_push_device_setup(monkeypatch):
+    fake = FakeEmas()
+
+    async def scenario(base):
+        monkeypatch.setattr(emas, "EMAS_API_BASE", base)
+        async with aiohttp.ClientSession() as s:
+            api = emas.EmasApi(s, "dev1", token="AT")
+            info = emas.push_device_info("uniq1", "inst1")
+            assert list(info)[:3] == ["deviceToken", "appVersion", "appVersionCode"]
+            assert await api.push_device_id(info, TEST_APP_SECRET) == "PUSH-DEV-1"
+            assert fake.device_info == info and fake.device_info["channel"] == "MQTT"
+            await api.bind_push_device("PUSH-DEV-1", "uniq1")
+            assert fake.bound == {"deviceId": "PUSH-DEV-1", "uniquelyId": "uniq1"}
+            assert await api.push_heartbeat() == 45
+
+    run(_with_server(fake.app(), scenario))
+    header = emas.upload_id({"a": 1}, TEST_APP_SECRET, ts=1796199330)
+    assert header.startswith("timestamp=1796199330;value=") and "=" not in header.split("value=")[1]
+    assert decrypt_upload_id(header) == {"a": 1}
+
+
+def test_emas_push_message_parsing():
+    raw = json.dumps({
+        "messageId": "m1", "messageCategory": "VEHICLE", "messageSubcategory": "REMOTE_CONTROL",
+        "content": json.dumps({"vin": "VIN123", "serviceKey": "RHL-LIGHT", "code": "1001",
+                               "title": "Flash lights", "message": "Vehicle is not in a remote-control state"}),
+    }).encode()
+    msg = push.parse_message(raw)
+    assert msg["content"]["serviceKey"] == "RHL-LIGHT"
+    assert car.result_text(msg["content"]) == "Flash lights | Vehicle is not in a remote-control state"
+    assert car.result_text({}) is None
+    assert push.parse_message(b"not json") is None and push.parse_message(b"[1]") is None
+    assert [t.format(device_id="D") for t in const.EMAS_MQTT_TOPICS] == ["mobile/D/message", "mobile/D/notify"]
+    assert ctl.UNLOCK == "RDU-ON"

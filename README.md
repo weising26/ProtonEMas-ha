@@ -3,9 +3,8 @@
 Read your **PROTON e.MAS** car and **e.BOX** home charger in Home Assistant.
 Built from what the official apps do (see "How it talks to the cloud" below).
 The charger is read-only. For the car it also offers a **low-risk set of remote
-controls**: lock, flash lights, horn + lights, A/C on/off with temperature, and
-start/stop charging. Unlocking, remote start, windows and sunroof are deliberately
-not offered.
+controls**: lock and unlock, flash lights, horn + lights, A/C on/off with
+temperature, and start/stop charging. Remote start, windows and sunroof are not offered.
 
 ## What you get
 
@@ -43,7 +42,7 @@ plus a poll every 60 s)
 
 | Entity | What it sends (same as the app) |
 |---|---|
-| Car lock | `RDL-OFF` to lock. Unlock is refused in Home Assistant; use the e.MAS app |
+| Car lock | `RDL-OFF` to lock, `RDU-ON` to unlock |
 | Air conditioning (climate) | Cool = `RCE-ON` with your target temperature and the car's default run time; Off = `RCE-OFF`; changing the temperature while it runs = `RCE-Temperature` |
 | Flash lights (button) | `RHL-LIGHT` |
 | Horn and lights (button, disabled by default) | `RHL-HornAndLight` |
@@ -54,20 +53,51 @@ How a command works:
 - If you saved a remote-control PIN (integration **Configure**), it is checked with
   the cloud first (`checkPinCode`), exactly like the app's PIN dialog. Only the MD5 of
   the PIN is stored, which is the form the app sends.
-- The command goes to `iot/function/vehicleControl`; the cloud answers at once. The
-  car's own result arrives in the app over a push channel this integration doesn't
-  use, so instead the car status is read again 15, 45 and 90 seconds later.
+- The command goes to `iot/function/vehicleControl`; the cloud answers at once with a
+  `requestId`. The car's own answer (done, or failed and why) comes back over the
+  app's push channel, which Home Assistant now listens to (see below). The car status
+  is also read again 15, 45 and 90 seconds later.
 - **Last car notification** shows the newest message in the app's Vehicle
   notifications (`/information/mobileLog/queryPageList`), with the last five in its
   `recent` attribute. If the cloud records a command's result there, it shows up here.
   **Last command** (diagnostic) shows when HA last sent a command, which one, and the
-  cloud's reply (`requestId`). The reply is also logged at info level.
+  cloud's reply (`requestId`), and once the car answers, its answer in `result`
+  (`result_code`, `result_at`, full message in `result_detail`). Everything is
+  also logged at info level.
+- **Last car message** shows when the newest message arrived on the push channel;
+  its attributes hold the type (`subcategory`), the text and the raw content, and
+  `connected` says whether the channel is up. Every message is also fired as a
+  `proton_ev_message` event for automations.
 - One command at a time. The A/C range, step and run time come from the car's
   capabilities (`basic/ability/vehicle/{vin}`); without them the app's defaults are
   used (15.5–28 °C). If the cloud marks remote control as disabled for the car,
   commands are refused.
 - Each command wakes the car's telematics unit. Don't run them from tight loops in
   automations; it costs 12 V battery.
+
+### The push channel (command results)
+
+The e.MAS app gets command results and live status over MQTT from the ACO push
+service. Home Assistant does the same:
+
+1. Once, it registers a push device (`/information/mobileSync/generateDeviceId`)
+   and keeps its id in the config entry.
+2. On every start it binds that device to your account
+   (`/information/mobileSync/integrated/replenish`), like the app after login.
+3. It connects to `prodinfomq-atlas.acotech.my:55883` (MQTT 5 over TLS) with the
+   same broker login every copy of the app uses, and listens on
+   `mobile/<deviceId>/message` and `mobile/<deviceId>/notify`.
+
+**Turning it on:** registration and the broker need two values that are the same in
+every copy of the e.MAS app: the push app secret and the broker password. They are
+not shipped in this repository. Enter them once under the integration's
+**Configure** (fields "Push app secret" and "Push broker password"); they are kept
+in Home Assistant's config entry only. Without them everything else works and the
+log says the command results are off.
+
+The certificate is checked normally first. The app accepts any certificate, so if
+the check fails Home Assistant logs a warning and connects the same way. If any
+step fails, commands still work; only the answers are missing.
 
 ## Install
 
@@ -138,8 +168,11 @@ that doesn't match.
 
 These were read from the apps' code, not yet confirmed against a live account:
 
-- Whether signing in from Home Assistant signs the e.MAS phone app out
-  (some car clouds allow only one session).
+- Signing in from Home Assistant signs the e.MAS phone app out (one session per
+  account, confirmed), and signing the app back in sends Home Assistant to
+  re-authenticate.
+- The exact fields of the car's command answers on the push channel (the
+  integration looks for `vin`, `serviceKey`, `code`, `title`, `body`, `message`).
 - How long an e.MAS token lasts (`expireIn`).
 - Whether the car cloud reports live charging states the same way when charging
   away from home (the codes match the app; field values on a real car may still surprise).

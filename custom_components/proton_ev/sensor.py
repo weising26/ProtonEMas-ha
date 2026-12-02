@@ -31,7 +31,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import ProtonEvConfigEntry
 from .const import EBOX_STATUS_MAP, EBOX_STATUS_OPTIONS
 from .coordinator import EboxCoordinator, EmasCoordinator
-from .emas_status import CHARGE_STATE_OPTIONS, charge_state, notice_time
+from .emas_status import CHARGE_STATE_OPTIONS, charge_state, notice_time, result_text
 from .entity import EboxEntity, EmasEntity
 
 
@@ -309,10 +309,46 @@ class EmasLastCommandSensor(EmasEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         last = self.coordinator.last_command.get(self._vin) or {}
         response = last.get("response") or {}
+        result = last.get("result") or {}
         return {
             "command": last.get("service_key"),
             "request_id": response.get("requestId") if isinstance(response, dict) else None,
             "response": response or None,
+            "result": result_text(result),
+            "result_code": result.get("code") if result else None,
+            "result_at": last["result_at"].isoformat() if last.get("result_at") else None,
+            "result_detail": result or None,
+        }
+
+
+class EmasLastMessageSensor(EmasEntity, SensorEntity):
+    """Newest message on the app's push channel (command results, status updates)."""
+
+    _attr_translation_key = "last_message"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    def __init__(self, coordinator: EmasCoordinator, vin: str) -> None:
+        super().__init__(coordinator, vin, "last_message")
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success
+
+    @property
+    def native_value(self) -> datetime | None:
+        return (self.coordinator.last_message or {}).get("received_at")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        msg = self.coordinator.last_message or {}
+        content = msg.get("content") if isinstance(msg.get("content"), dict) else {}
+        notification = msg.get("notification") if isinstance(msg.get("notification"), dict) else {}
+        return {
+            "connected": self.coordinator.push_connected,
+            "subcategory": msg.get("messageSubcategory"),
+            "category": msg.get("messageCategory"),
+            "text": result_text({**notification, **content}),
+            "content": msg.get("content"),
         }
 
 
@@ -331,5 +367,9 @@ async def async_setup_entry(
         async_add_entities(
             entity
             for vin in coordinator.data
-            for entity in (EmasNotificationSensor(coordinator, vin), EmasLastCommandSensor(coordinator, vin))
+            for entity in (
+                EmasNotificationSensor(coordinator, vin),
+                EmasLastCommandSensor(coordinator, vin),
+                EmasLastMessageSensor(coordinator, vin),
+            )
         )

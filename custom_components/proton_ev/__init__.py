@@ -57,6 +57,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ProtonEvConfigEntry) -> 
         entry.async_on_unload(coordinator.async_stop_push)
     else:
         entry.async_on_unload(coordinator.cancel_refreshes)
+        await coordinator.async_start_push()
+        entry.async_on_unload(coordinator.async_stop_push)
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_on_options))
     await hass.config_entries.async_forward_entry_setups(entry, _platforms(entry))

@@ -38,6 +38,8 @@ from .const import (
     CONF_PASSWORD_ENC,
     CONF_PHONE,
     CONF_PIN_MD5,
+    CONF_PUSH_APP_SECRET,
+    CONF_PUSH_MQTT_PASSWORD,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN_EXPIRES_AT,
     DEFAULT_EBOX_SCAN_INTERVAL,
@@ -245,7 +247,8 @@ class ProtonEvConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(f"{ACCOUNT_EMAS}_{self._phone}")
         if self.source == SOURCE_REAUTH:
             self._abort_if_unique_id_mismatch(reason="wrong_account")
-            return self.async_update_reload_and_abort(self._get_reauth_entry(), data=data)
+            # data_updates keeps the push device registered earlier.
+            return self.async_update_reload_and_abort(self._get_reauth_entry(), data_updates=data)
         self._abort_if_unique_id_configured()
         return self.async_create_entry(title=f"e.MAS car ({self._phone})", data=data)
 
@@ -279,6 +282,12 @@ class ProtonEvOptionsFlow(OptionsFlow):
                             options[CONF_PIN_MD5] = md5_hex(pin)
                 elif entry.options.get(CONF_PIN_MD5):
                     options[CONF_PIN_MD5] = entry.options[CONF_PIN_MD5]
+            if is_car:
+                # Push-channel values: an empty field keeps what is saved.
+                for key in (CONF_PUSH_APP_SECRET, CONF_PUSH_MQTT_PASSWORD):
+                    value = (user_input.get(key) or "").strip() or entry.options.get(key)
+                    if value:
+                        options[key] = value
             if not errors:
                 return self.async_create_entry(data=options)
 
@@ -291,12 +300,16 @@ class ProtonEvOptionsFlow(OptionsFlow):
         if is_car:
             schema[vol.Optional(CONF_PIN)] = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
             schema[vol.Optional(CONF_CLEAR_PIN, default=False)] = bool
+            secret = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+            schema[vol.Optional(CONF_PUSH_APP_SECRET)] = secret
+            schema[vol.Optional(CONF_PUSH_MQTT_PASSWORD)] = secret
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(schema),
             errors=errors,
             description_placeholders={
                 "pin_state": "set" if entry.options.get(CONF_PIN_MD5) else "not set",
+                "push_state": "set" if entry.options.get(CONF_PUSH_APP_SECRET) and entry.options.get(CONF_PUSH_MQTT_PASSWORD) else "not set",
             },
         )
 

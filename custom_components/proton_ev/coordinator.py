@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import timedelta
 import logging
 from typing import Any
+import uuid
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -17,9 +18,21 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.ssl import client_context
 
 from . import emas_control as ctl
-from .const import CONF_PIN_MD5, DOMAIN, EBOX_CHARGING_CODES, EMAS_NOTIFY_VEHICLE_LABEL
+from .const import (
+    CONF_PIN_MD5,
+    CONF_PUSH_APP_SECRET,
+    CONF_PUSH_DEVICE_ID,
+    CONF_PUSH_MQTT_PASSWORD,
+    CONF_PUSH_UNIQUELY_ID,
+    DOMAIN,
+    EBOX_CHARGING_CODES,
+    EMAS_MQTT_DEFAULT_KEEPALIVE,
+    EMAS_NOTIFY_VEHICLE_LABEL,
+    EVENT_EMAS_MESSAGE,
+)
 from .ebox_api import EboxApi, EboxAuthError, EboxError, EboxPush
-from .emas_api import EmasApi, EmasAuthError, EmasError
+from .emas_api import EmasApi, EmasAuthError, EmasError, push_device_info
+from .emas_push import EmasPush
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -138,8 +151,12 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         # The app's "Vehicle" notifications, newest first; None until read once.
         self.notifications: list[dict[str, Any]] | None = None
         self._notifications_failing = False
-        # {vin: {"service_key", "sent_at", "response"}} for the last command sent from HA.
+        # {vin: {"service_key", "sent_at", "response", "result"?, "result_at"?}} for the last command from HA.
         self.last_command: dict[str, dict[str, Any]] = {}
+        # Newest message from the push channel, with "received_at" and "topic" added.
+        self.last_message: dict[str, Any] | None = None
+        self._push: EmasPush | None = None
+        self._seen_message_ids: list[str] = []
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         if not self.api.token:
@@ -160,6 +177,98 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         except EmasError as err:
             raise UpdateFailed(str(err)) from err
         return data
+
+    # --- push channel -----------------------------------------------------------
+
+    @property
+    def push_connected(self) -> bool:
+        return self._push is not None and self._push.connected
+
+    async def async_start_push(self) -> None:
+        """Register (once) and bind a push device like the app, then listen for the car's answers.
+
+        Never fatal: without it, commands still work and status is re-read afterwards.
+        """
+        entry = self.config_entry
+        app_secret = entry.options.get(CONF_PUSH_APP_SECRET)
+        mqtt_password = entry.options.get(CONF_PUSH_MQTT_PASSWORD)
+        if not app_secret or not mqtt_password:
+            _LOGGER.info(
+                "e.MAS command results are off: enter the push app secret and broker password "
+                "in the integration's Configure screen to turn them on"
+            )
+            return
+        device_id = entry.data.get(CONF_PUSH_DEVICE_ID)
+        uniquely_id = entry.data.get(CONF_PUSH_UNIQUELY_ID) or uuid.uuid4().hex
+        try:
+            if not device_id:
+                info = push_device_info(uniquely_id, uuid.uuid4().hex)
+                device_id = await self.api.push_device_id(info, app_secret)
+                _LOGGER.info("e.MAS push device registered")
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_PUSH_DEVICE_ID: device_id, CONF_PUSH_UNIQUELY_ID: uniquely_id}
+                )
+        except EmasError as err:
+            _LOGGER.warning("e.MAS command results disabled: push device registration failed: %s", err)
+            return
+        try:
+            await self.api.bind_push_device(device_id, uniquely_id)
+        except EmasError as err:
+            # Listen anyway: the binding may still stand from an earlier start.
+            _LOGGER.warning("e.MAS push device could not be bound to your account (results may not arrive): %s", err)
+        try:
+            keepalive = await self.api.push_heartbeat() or EMAS_MQTT_DEFAULT_KEEPALIVE
+        except EmasError:
+            keepalive = EMAS_MQTT_DEFAULT_KEEPALIVE
+        self._push = EmasPush(self.hass.loop, client_context(), self._handle_push)
+        try:
+            await self.hass.async_add_executor_job(self._push.start, device_id, mqtt_password, keepalive)
+        except Exception as err:  # noqa: BLE001 - paho/socket errors must not stop setup
+            _LOGGER.warning("e.MAS push channel could not start: %s", err)
+            self._push = None
+
+    async def async_stop_push(self) -> None:
+        if self._push is not None:
+            await self.hass.async_add_executor_job(self._push.stop)
+            self._push = None
+
+    @callback
+    def _handle_push(self, topic: str, msg: dict[str, Any]) -> None:
+        """Log every message, match command results, fire an event, refresh on status updates."""
+        message_id = msg.get("messageId")
+        if message_id:
+            if message_id in self._seen_message_ids:
+                return
+            self._seen_message_ids = [*self._seen_message_ids[-49:], message_id]
+        _LOGGER.info("e.MAS push message on %s: %s", topic.rsplit("/", 1)[-1], msg)
+        now = dt_util.utcnow()
+        self.last_message = {**msg, "topic": topic.rsplit("/", 1)[-1], "received_at": now}
+        content = msg.get("content") if isinstance(msg.get("content"), dict) else {}
+        vin = content.get("vin")
+        service_key = content.get("serviceKey")
+        if service_key or content.get("taskId"):
+            targets = [vin] if vin in self.last_command else list(self.last_command)
+            for target in targets:
+                last = self.last_command[target]
+                if service_key and service_key != last.get("service_key"):
+                    continue
+                self.last_command[target] = {**last, "result": content, "result_at": now}
+        self.hass.bus.async_fire(
+            EVENT_EMAS_MESSAGE,
+            {
+                "topic": self.last_message["topic"],
+                "message_id": message_id,
+                "category": msg.get("messageCategory"),
+                "subcategory": msg.get("messageSubcategory"),
+                "vin": vin,
+                "service_key": service_key,
+                "content": msg.get("content"),
+                "notification": msg.get("notification"),
+            },
+        )
+        self.async_update_listeners()
+        if msg.get("messageSubcategory") == "VEHICLE_STATUS_UPDATE" or service_key:
+            self.hass.async_create_task(self.async_request_refresh())
 
     async def _notifications(self) -> None:
         """Command results reach the phone by push; the same text lands in the app's notification list."""

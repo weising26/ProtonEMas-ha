@@ -189,3 +189,11 @@ def notice_time(item: dict[str, Any]) -> datetime | None:
         return datetime.fromtimestamp(value, tz=timezone.utc)
     except (TypeError, ValueError, OverflowError, OSError):
         return None
+
+
+def result_text(content: dict[str, Any]) -> str | None:
+    """The human part of a car message: the app shows title/body or message."""
+    if not content:
+        return None
+    parts = [str(content[k]) for k in ("title", "body", "message", "serviceResult") if content.get(k) not in (None, "")]
+    return " | ".join(dict.fromkeys(parts))[:255] or None

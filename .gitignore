@@ -5,3 +5,5 @@ __pycache__/
 venv/
 # probe.py saves the login picture here
 tools/captcha.png
+# your own values that must never be uploaded
+*.local.txt

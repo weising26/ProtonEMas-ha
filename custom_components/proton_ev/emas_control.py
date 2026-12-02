@@ -13,6 +13,7 @@ from typing import Any
 
 # serviceKey per command (app: a.u1.a)
 LOCK = "RDL-OFF"
+UNLOCK = "RDU-ON"
 FLASH_LIGHTS = "RHL-LIGHT"
 HORN_AND_LIGHTS = "RHL-HornAndLight"
 AC_ON = "RCE-ON"
