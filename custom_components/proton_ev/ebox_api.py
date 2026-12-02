@@ -147,7 +147,10 @@ class EboxApi:
             await self.login()
             payload = await self._post(path, body)
         if payload.get("status") != 0:
-            raise EboxError(f"{path}: {payload.get('msg') or payload.get('code')}")
+            details = ", ".join(
+                f"{key} {payload[key]!r}" for key in ("code", "msg", "data") if payload.get(key) not in (None, "")
+            )
+            raise EboxError(f"{path} answered status {payload.get('status')!r}: {details or 'no details'}")
         return payload.get("data")
 
     async def devices(self) -> list[dict[str, Any]]:

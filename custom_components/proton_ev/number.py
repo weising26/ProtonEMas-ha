@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
 from homeassistant.const import EntityCategory, UnitOfElectricCurrent
 from homeassistant.core import HomeAssistant
@@ -36,6 +38,20 @@ class EboxCurrentNumber(EboxEntity, NumberEntity):
         return super().available and self._limits is not None
 
     @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        entry = self._entry or {}
+        lb = entry.get("load_balance") or {}
+        limits = self._limits
+        return {
+            "model_code": (entry.get("settings") or {}).get("modelCode"),
+            "load_balance_mode": {0: "fixed", 1: "meter"}.get(lb.get("model"), lb.get("model")),
+            "current": lb.get("current"),
+            "max_current": lb.get("maxCurrent"),
+            "rated_current": lb.get("ratedCurrent"),
+            "api": ("v2" if limits[2] else "v1") if limits else None,
+        }
+
+    @property
     def native_value(self) -> float | None:
         return self._limits[0] if self._limits else None
 
@@ -46,12 +62,8 @@ class EboxCurrentNumber(EboxEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         limits = self._limits
-        v2 = bool(limits and limits[2])
-        dev_id = int(self._device_id)
-        current = int(round(value))
-        await self.coordinator.async_command(
-            self._device_id, f"charging current {current} A",
-            lambda: self.coordinator.api.set_current(dev_id, current, v2=v2),
+        await self.coordinator.async_set_current(
+            self._device_id, int(round(value)), v2=bool(limits and limits[2])
         )
 
 

@@ -7,6 +7,15 @@ charging current, like the e.BOX app. For the car it also offers a **low-risk se
 controls**: lock and unlock, flash lights, horn + lights, A/C on/off with
 temperature, and start/stop charging. Remote start, windows and sunroof are not offered.
 
+> [!WARNING]
+> **Adding the e.MAS car logs your e.MAS phone app out.** The car cloud allows one
+> session per account, so when Home Assistant signs in, the PROTON e.MAS app on your
+> phone is signed out. Signing the app back in should sign Home Assistant out in
+> turn, so it asks you to **Re-authenticate** (expected, not yet seen). The two
+> can't stay signed in to the same account at once. You can still use the app now
+> and then: just expect to sign Home Assistant in again afterwards (password +
+> picture code). The e.MAS app has no way to add a second user to the car.
+
 ## What you get
 
 **e.BOX charger** (one device per charger, updated live over the charger cloud's MQTT,
@@ -25,7 +34,7 @@ plus a poll every 60 s)
 | Error code | vendor error code, if any |
 | Charging (switch) | on = `remoteStartTransaction`, off = `remoteStopTransaction` (needs a running session); the charger's answer is in the `last_result` attribute |
 | Plug and charge (switch, config) | `setPlugAndCharge`; read from `queryEquipParameters` |
-| Charging current limit (number, config) | fixed-current mode only (`getLoadBalance` model 0): 6 A up to the charger's maximum; `setLoadBalance` (BYD-type models use the v2 call, like the app). Unavailable when the charger uses meter-based load balancing |
+| Charging current limit (number, config) | fixed-current mode only (`getLoadBalance` model 0): 6 A up to the charger's maximum; `setLoadBalance` (BYD-type models use the v2 call, like the app). Unavailable when the charger uses meter-based load balancing. Changes are paced like the app: at least 15 s apart, the latest value wins, an unchanged value is not sent, and a refusal is retried once (the cloud answers "Failed" to a change sent while it is still handling the last one) |
 
 The charger's answers arrive on the same MQTT connection (`<deviceNumber>/s2c/command/remoteStart`,
 `remoteStop`, `startTransaction`, `stopTransaction`, `setPlugAndChargeResult`,
@@ -128,6 +137,7 @@ step fails, commands still work; only the answers are missing.
    (phone number, password, then type the code from the picture). `012-345 6789`,
    `+60 12-345 6789` and `60123456789` all work.
    Add the integration twice to get both.
+   **Signing in to the car logs the e.MAS phone app out** (see the warning at the top).
 
 ### Charger pointed at another OCPP server
 
@@ -146,6 +156,9 @@ stay unavailable until the first status arrives.
 
 ### About the car login
 
+- **One login at a time.** The e.MAS cloud keeps one session per account. Signing in
+  from Home Assistant signs the e.MAS phone app out (confirmed). Signing the app
+  back in should sign Home Assistant out, which then shows **Re-authenticate**.
 - The e.MAS cloud asks for a picture code on every password login, so Home
   Assistant can't sign in again on its own. When the car's session ends,
   Home Assistant shows a **Re-authenticate** prompt; enter your password and a new code.
@@ -180,9 +193,10 @@ that doesn't match.
 
 These were read from the apps' code, not yet confirmed against a live account:
 
-- Signing in from Home Assistant signs the e.MAS phone app out (one session per
-  account, confirmed), and signing the app back in sends Home Assistant to
-  re-authenticate.
+- Whether signing the e.MAS phone app back in really sends Home Assistant to
+  **Re-authenticate** (expected from the one-session rule, not yet seen).
+- Whether the e.BOX charger cloud also allows only one login per account (not
+  seen so far; the e.MAS car cloud does, see "About the car login").
 - The exact fields of the car's command answers on the push channel (the
   integration looks for `vin`, `serviceKey`, `code`, `title`, `body`, `message`).
 - How long an e.MAS token lasts (`expireIn`).

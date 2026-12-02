@@ -48,6 +48,9 @@ EBOX_TOPIC_PREFIX = "{device_number}/s2c/command/"
 # Chargers that set their current through device/v2/setLoadBalance (app: isBYDTypeCharger).
 EBOX_BYD_MODELS = {"AC007EHP30", "AC011EHP30", "AC022EHP30"}
 EBOX_MIN_CURRENT = 6  # amps; the app's current picker minimum
+# Seconds between charging-current changes; the cloud refuses one sent while the last is
+# still being handled (the app blocks for 10 s waiting for the charger's answer).
+EBOX_CURRENT_INTERVAL = 15
 
 # Charger status codes -> state, exactly as the app's getStatusString groups them.
 EBOX_STATUS_MAP: dict[int, str] = {

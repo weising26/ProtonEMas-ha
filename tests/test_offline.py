@@ -31,6 +31,7 @@ emas = importlib.import_module("proton_ev.emas_api")
 car = importlib.import_module("proton_ev.emas_status")
 ctl = importlib.import_module("proton_ev.emas_control")
 push = importlib.import_module("proton_ev.emas_push")
+pacing = importlib.import_module("proton_ev.ebox_pacing")
 
 
 def run(coro):
@@ -511,3 +512,49 @@ def test_emas_push_message_parsing():
     assert push.parse_message(b"not json") is None and push.parse_message(b"[1]") is None
     assert [t.format(device_id="D") for t in const.EMAS_MQTT_TOPICS] == ["mobile/D/message", "mobile/D/notify"]
     assert ctl.UNLOCK == "RDU-ON"
+
+
+def test_ebox_current_pacing():
+    CurrentPacer = pacing.CurrentPacer
+
+    class Refused(Exception):
+        pass
+
+    async def scenario():
+        now = [0.0]
+        sent: list[tuple[float, int]] = []
+        refuse = {"left": 0}
+        present = {"value": 32}
+
+        async def sleep(seconds):  # overlapping sleeps share one clock
+            until = now[0] + seconds
+            await asyncio.sleep(0)
+            now[0] = max(now[0], until)
+
+        async def send(value):
+            if refuse["left"]:
+                refuse["left"] -= 1
+                raise Refused("Failed")
+            sent.append((now[0], value))
+            present["value"] = value
+
+        pacer = CurrentPacer(15, retry_on=Refused, sleep=sleep, clock=lambda: now[0])
+        get = lambda: present["value"]
+
+        assert await pacer.set(32, send, get) is False          # unchanged: not sent
+        assert await pacer.set(16, send, get) is True and sent == [(0.0, 16)]
+        # Three quick changes while waiting: only the last goes, 15 s after the previous one.
+        results = await asyncio.gather(pacer.set(10, send, get), pacer.set(12, send, get),
+                                       pacer.set(20, send, get))
+        assert results == [False, False, True] and sent[-1] == (15.0, 20)
+        # A refusal is retried once, 15 s later.
+        now[0] = 100.0
+        refuse["left"] = 1
+        assert await pacer.set(8, send, get) is True and sent[-1] == (115.0, 8)
+        # Two refusals in a row are raised.
+        now[0] = 200.0
+        refuse["left"] = 2
+        with pytest.raises(Refused):
+            await pacer.set(9, send, get)
+
+    asyncio.run(scenario())

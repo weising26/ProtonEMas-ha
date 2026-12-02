@@ -27,12 +27,14 @@ from .const import (
     CONF_PUSH_UNIQUELY_ID,
     DOMAIN,
     EBOX_CHARGING_CODES,
+    EBOX_CURRENT_INTERVAL,
     EMAS_ERR_DUPLICATE_DEVICE,
     EMAS_MQTT_DEFAULT_KEEPALIVE,
     EMAS_NOTIFY_VEHICLE_LABEL,
     EVENT_EMAS_MESSAGE,
 )
-from .ebox_api import EboxApi, EboxAuthError, EboxError, EboxPush, ebox_result
+from .ebox_api import EboxApi, EboxAuthError, EboxError, EboxPush, current_limits, ebox_result
+from .ebox_pacing import CurrentPacer
 from .emas_api import EmasApi, EmasAuthError, EmasError, push_device_info
 from .emas_push import EmasPush
 
@@ -71,6 +73,7 @@ class EboxCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self._refresh_unsubs: list[Callable[[], None]] = []
         # {device_id: {"command", "sent_at", "result"?, "result_ok"?, "result_at"?}}
         self.last_command: dict[str, dict[str, Any]] = {}
+        self._current_pacers: dict[str, CurrentPacer] = {}
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         try:
@@ -119,6 +122,7 @@ class EboxCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             try:
                 await call()
             except EboxError as err:
+                _LOGGER.warning("e.BOX command %s refused: %s", name, err)
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="charger_command_failed",
                     translation_placeholders={"error": str(err)},
@@ -133,6 +137,31 @@ class EboxCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
 
         # The app waits 10 s for the charger before re-reading.
         self._refresh_unsubs = [async_call_later(self.hass, delay, _refresh) for delay in (10, 30)]
+
+    def current_value(self, device_id: str) -> int | None:
+        """The fixed charging current as the charger last reported it (None outside fixed mode)."""
+        entry = (self.data or {}).get(device_id) or {}
+        limits = current_limits(entry.get("load_balance"), entry.get("settings"))
+        return limits[0] if limits else None
+
+    async def async_set_current(self, device_id: str, current: int, *, v2: bool) -> None:
+        """Change the charging current, paced like the app (see ebox_pacing)."""
+        pacer = self._current_pacers.setdefault(
+            device_id, CurrentPacer(EBOX_CURRENT_INTERVAL, retry_on=HomeAssistantError)
+        )
+
+        async def _send(value: int) -> None:
+            await self.async_command(
+                device_id, f"charging current {value} A ({'v2' if v2 else 'v1'} setLoadBalance)",
+                lambda: self.api.set_current(int(device_id), value, v2=v2),
+            )
+            # Show it now; the re-reads at 10 and 30 s confirm it.
+            lb = ((self.data or {}).get(device_id) or {}).get("load_balance")
+            if lb is not None:
+                lb["maxCurrent" if v2 else "current"] = value
+                self.async_update_listeners()
+
+        await pacer.set(current, _send, lambda: self.current_value(device_id))
 
     @callback
     def cancel_refreshes(self) -> None:
