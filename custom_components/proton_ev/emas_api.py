@@ -14,6 +14,7 @@ import base64
 import hashlib
 import logging
 from typing import Any
+import uuid
 
 import aiohttp
 
@@ -68,11 +69,8 @@ class EmasApi:
         self._device_id = device_id
         self.token = token
 
-    def _headers(self) -> dict[str, str]:
-        # The same fixed headers the app's HeaderInterceptor adds to every call.
-        return {
-            "X-AGENT-TYPE": "android",
-            "ACCEPT-LANGUAGE": "en",
+    def _headers(self, sdk: bool) -> dict[str, str]:
+        common = {
             "Authorization": f"Bearer {self.token}" if self.token else "",
             "VERSION-NAME": EMAS_APP_VERSION_NAME,
             "VERSION-CODE": EMAS_APP_VERSION_CODE,
@@ -86,13 +84,21 @@ class EmasApi:
             "TENANT-ID": "e_Mas",
             "APP-NAME": "Proton_e.Mas",
         }
+        if sdk:
+            # Car calls go through the ACO SDK client (a.p2 header provider): locale
+            # "en-MY", no X-AGENT-TYPE, and a fresh REQUEST-ID on every request.
+            return {"ACCEPT-LANGUAGE": "en-MY", **common, "REQUEST-ID": uuid.uuid4().hex}
+        # Login calls go through the app's own HeaderInterceptor.
+        return {"X-AGENT-TYPE": "android", "ACCEPT-LANGUAGE": "en", **common}
 
-    async def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _request(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *, sdk: bool = False
+    ) -> dict[str, Any]:
         url = EMAS_API_BASE + path.lstrip("/")
         try:
             async with self._session.request(
                 method, url, json=body if method != "GET" else None,
-                headers=self._headers(), timeout=TIMEOUT,
+                headers=self._headers(sdk), timeout=TIMEOUT,
             ) as resp:
                 if resp.status == 401:
                     raise EmasAuthError("token rejected (HTTP 401)")
@@ -106,8 +112,10 @@ class EmasApi:
             raise EmasAuthError(payload.get("msg") or "token rejected")
         return payload
 
-    async def _data(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-        payload = await self._request(method, path, body)
+    async def _data(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *, sdk: bool = False
+    ) -> Any:
+        payload = await self._request(method, path, body, sdk=sdk)
         if payload.get("code") != 200:
             raise EmasError(f"{path}: {payload.get('msg') or 'error'} (code {payload.get('code')})")
         return payload.get("data")
@@ -146,10 +154,10 @@ class EmasApi:
     # --- read-only vehicle data ------------------------------------------------
 
     async def vehicles(self) -> list[dict[str, Any]]:
-        return await self._data("GET", "basic/user/vehicle/list") or []
+        return await self._data("GET", "basic/user/vehicle/list", sdk=True) or []
 
     async def vehicle_status(self, vin: str) -> dict[str, Any]:
-        return await self._data("POST", "iot/function/getVehicleStatus", {"vin": vin}) or {}
+        return await self._data("POST", "iot/function/getVehicleStatus", {"vin": vin}, sdk=True) or {}
 
 
 def normalize_phone(value: str) -> str:

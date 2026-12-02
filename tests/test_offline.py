@@ -11,6 +11,7 @@ import base64
 import hashlib
 import importlib
 import json
+import re
 from pathlib import Path
 import sys
 import types
@@ -167,6 +168,7 @@ class FakeEmas:
         return web.json_response({"code": 200, "data": {"uuid": "u-1", "img": "data:image/png;base64," + base64.b64encode(b"IMG").decode()}})
 
     async def login(self, request):
+        assert "REQUEST-ID" not in request.headers and request.headers.get("X-AGENT-TYPE") == "android"
         body = await request.json()
         self.login_bodies.append(body)
         if body["code"] != "abcd":
@@ -187,6 +189,10 @@ class FakeEmas:
         if not self._authed(request):
             return web.Response(status=401)
         assert await request.json() == {"vin": "VIN123"}
+        # Car calls use the SDK header set: a 32-hex REQUEST-ID and the en-MY locale.
+        assert re.fullmatch(r"[0-9a-f]{32}", request.headers.get("REQUEST-ID", ""))
+        assert request.headers.get("ACCEPT-LANGUAGE") == "en-MY"
+        assert "X-AGENT-TYPE" not in request.headers
         if self.status_fails:  # what the real cloud answered for a live car
             return web.json_response({"code": 500, "msg": "Server abnormal."})
         return web.json_response({"code": 200, "data": {"vin": "VIN123", "stateOfCharge": "80", "centralLockingStatus": 2}})
