@@ -30,8 +30,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import ProtonEvConfigEntry
 from .const import EBOX_STATUS_MAP, EBOX_STATUS_OPTIONS
-from .coordinator import EboxCoordinator
-from .emas_status import CHARGE_STATE_OPTIONS, charge_state
+from .coordinator import EboxCoordinator, EmasCoordinator
+from .emas_status import CHARGE_STATE_OPTIONS, charge_state, notice_time
 from .entity import EboxEntity, EmasEntity
 
 
@@ -254,6 +254,68 @@ class EmasSensor(EmasEntity, SensorEntity):
         return self.entity_description.value_fn(self._status)
 
 
+class EmasNotificationSensor(EmasEntity, SensorEntity):
+    """Latest message in the app's Vehicle notifications: where remote-control results show up."""
+
+    _attr_translation_key = "last_notification"
+
+    def __init__(self, coordinator: EmasCoordinator, vin: str) -> None:
+        super().__init__(coordinator, vin, "last_notification")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.notifications is not None
+
+    @property
+    def native_value(self) -> str | None:
+        items = self.coordinator.notifications or []
+        if not items:
+            return None
+        text = str(items[0].get("messageContent") or "").strip()
+        return text[:255] or None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        items = self.coordinator.notifications or []
+        recent = [
+            {
+                "time": t.isoformat() if (t := notice_time(i)) else i.get("createTime"),
+                "message": i.get("messageContent"),
+            }
+            for i in items[:5]
+        ]
+        return {"time": recent[0]["time"] if recent else None, "recent": recent}
+
+
+class EmasLastCommandSensor(EmasEntity, SensorEntity):
+    """The last command Home Assistant sent, and what the cloud answered."""
+
+    _attr_translation_key = "last_command"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: EmasCoordinator, vin: str) -> None:
+        super().__init__(coordinator, vin, "last_command")
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success
+
+    @property
+    def native_value(self) -> datetime | None:
+        return (self.coordinator.last_command.get(self._vin) or {}).get("sent_at")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        last = self.coordinator.last_command.get(self._vin) or {}
+        response = last.get("response") or {}
+        return {
+            "command": last.get("service_key"),
+            "request_id": response.get("requestId") if isinstance(response, dict) else None,
+            "response": response or None,
+        }
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ProtonEvConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
@@ -265,4 +327,9 @@ async def async_setup_entry(
     else:
         async_add_entities(
             EmasSensor(coordinator, vin, desc) for vin in coordinator.data for desc in EMAS_SENSORS
+        )
+        async_add_entities(
+            entity
+            for vin in coordinator.data
+            for entity in (EmasNotificationSensor(coordinator, vin), EmasLastCommandSensor(coordinator, vin))
         )

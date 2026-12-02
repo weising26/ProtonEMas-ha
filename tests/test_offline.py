@@ -167,6 +167,7 @@ class FakeEmas:
         app.router.add_get("/basic/ability/vehicle/{vin}", self.ability)
         app.router.add_post("/basic/vehicle/checkPinCode", self.check_pin)
         app.router.add_post("/iot/function/vehicleControl", self.control)
+        app.router.add_get("/information/mobileLog/queryPageList", self.notices)
         return app
 
     async def captcha(self, request):
@@ -228,6 +229,15 @@ class FakeEmas:
         self._sdk(request)
         self.commands.append(await request.json())
         return web.json_response({"code": 200, "data": {"requestId": "r1", "timestamp": 1, "vin": "VIN123"}})
+
+    async def notices(self, request):
+        # App-side call (NotificationApi): app header set, query parameters only.
+        assert self._authed(request) and request.headers.get("X-AGENT-TYPE") == "android"
+        assert dict(request.query) == {"currentPage": "1", "pageSize": "10", "labelIdList": "1828712894096556033"}
+        return web.json_response({"code": 200, "data": [
+            {"id": "n2", "messageContent": "Flash lights failed", "templateLabelId": "1828712894096556033",
+             "createTime": "2026-12-02 16:15:30", "createTimeInt": 1796199330000},
+        ]})
 
 
 def test_emas_captcha_login_and_status(monkeypatch):
@@ -359,5 +369,9 @@ def test_emas_command_calls(monkeypatch):
             reply = await api.vehicle_control(ctl.build_request(ctl.AC_ON, "VIN123", duration=10, temperature=23))
             assert reply["requestId"] == "r1"
             assert fake.commands[-1]["parameters"] == [{"key": "rce.temp", "stringVal": "23.0"}]
+            notices = await api.notifications("1828712894096556033")
+            assert notices[0]["messageContent"] == "Flash lights failed"
+            assert car.notice_time(notices[0]).year == 2026
+            assert car.notice_time({"createTimeInt": 1796199330}) == car.notice_time(notices[0])
 
     run(_with_server(fake.app(), scenario))

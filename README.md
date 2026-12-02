@@ -57,6 +57,11 @@ How a command works:
 - The command goes to `iot/function/vehicleControl`; the cloud answers at once. The
   car's own result arrives in the app over a push channel this integration doesn't
   use, so instead the car status is read again 15, 45 and 90 seconds later.
+- **Last car notification** shows the newest message in the app's Vehicle
+  notifications (`/information/mobileLog/queryPageList`), with the last five in its
+  `recent` attribute. If the cloud records a command's result there, it shows up here.
+  **Last command** (diagnostic) shows when HA last sent a command, which one, and the
+  cloud's reply (`requestId`). The reply is also logged at info level.
 - One command at a time. The A/C range, step and run time come from the car's
   capabilities (`basic/ability/vehicle/{vin}`); without them the app's defaults are
   used (15.5–28 °C). If the cloud marks remote control as disabled for the car,

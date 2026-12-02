@@ -7,6 +7,7 @@ app shows. Values arrive as ints or numeric strings; None means "car didn't say"
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 DOORS = ("LeftFront", "RightFront", "LeftRear", "RightRear")
@@ -175,3 +176,16 @@ def is_charging(s: dict[str, Any]) -> bool | None:
     if state is None or state == "unknown":
         return None
     return state in CHARGING_STATES
+
+
+def notice_time(item: dict[str, Any]) -> datetime | None:
+    """A notification's createTimeInt: epoch milliseconds in practice; seconds also accepted."""
+    if item.get("createTimeInt") in (None, "") or isinstance(item.get("createTimeInt"), bool):
+        return None
+    try:
+        value = float(item["createTimeInt"])
+        if value > 1e11:
+            value /= 1000
+        return datetime.fromtimestamp(value, tz=timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None

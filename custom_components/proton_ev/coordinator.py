@@ -13,10 +13,11 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 from homeassistant.util.ssl import client_context
 
 from . import emas_control as ctl
-from .const import CONF_PIN_MD5, DOMAIN, EBOX_CHARGING_CODES
+from .const import CONF_PIN_MD5, DOMAIN, EBOX_CHARGING_CODES, EMAS_NOTIFY_VEHICLE_LABEL
 from .ebox_api import EboxApi, EboxAuthError, EboxError, EboxPush
 from .emas_api import EmasApi, EmasAuthError, EmasError
 
@@ -134,6 +135,11 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self.capabilities: dict[str, list[dict[str, Any]]] = {}
         self._command_lock = asyncio.Lock()
         self._refresh_unsubs: list[Callable[[], None]] = []
+        # The app's "Vehicle" notifications, newest first; None until read once.
+        self.notifications: list[dict[str, Any]] | None = None
+        self._notifications_failing = False
+        # {vin: {"service_key", "sent_at", "response"}} for the last command sent from HA.
+        self.last_command: dict[str, dict[str, Any]] = {}
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         if not self.api.token:
@@ -148,11 +154,23 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 data[vin] = {"vehicle": vehicle, **await self._status(vin)}
                 if vin not in self.capabilities:
                     self.capabilities[vin] = await self._capabilities(vin)
+            await self._notifications()
         except EmasAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except EmasError as err:
             raise UpdateFailed(str(err)) from err
         return data
+
+    async def _notifications(self) -> None:
+        """Command results reach the phone by push; the same text lands in the app's notification list."""
+        try:
+            self.notifications = await self.api.notifications(EMAS_NOTIFY_VEHICLE_LABEL)
+        except EmasError as err:  # auth problems too: the car calls above already catch a dead token
+            if not self._notifications_failing:
+                self._notifications_failing = True
+                _LOGGER.info("e.MAS notification list unavailable: %s", err)
+            return
+        self._notifications_failing = False
 
     async def _status(self, vin: str) -> dict[str, Any]:
         """Like the app, a failed status refresh keeps the last good status and tries again next poll."""
@@ -208,7 +226,11 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                         ) from err
                 request = ctl.build_request(service_key, vin, duration=duration, temperature=temperature)
                 _LOGGER.debug("Sending e.MAS command %s", service_key)
-                await self.api.vehicle_control(request)
+                response = await self.api.vehicle_control(request)
+                _LOGGER.info("e.MAS command %s accepted by the cloud: %s", service_key, response)
+                self.last_command[vin] = {
+                    "service_key": service_key, "sent_at": dt_util.utcnow(), "response": response,
+                }
             except EmasAuthError as err:
                 self.config_entry.async_start_reauth(self.hass)
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="reauth_needed") from err

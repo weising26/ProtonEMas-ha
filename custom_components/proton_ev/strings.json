@@ -178,6 +178,31 @@
       },
       "last_update": {
         "name": "Last update from car"
+      },
+      "last_notification": {
+        "name": "Last car notification",
+        "state_attributes": {
+          "time": {
+            "name": "Time"
+          },
+          "recent": {
+            "name": "Recent"
+          }
+        }
+      },
+      "last_command": {
+        "name": "Last command",
+        "state_attributes": {
+          "command": {
+            "name": "Command"
+          },
+          "request_id": {
+            "name": "Request ID"
+          },
+          "response": {
+            "name": "Cloud response"
+          }
+        }
       }
     },
     "binary_sensor": {

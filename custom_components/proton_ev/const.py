@@ -69,4 +69,7 @@ EMAS_API_BASE = "https://emas-app.acotech.my:8443/"
 EMAS_LOGIN_GRANT = "appPhoneNumberPassword"
 EMAS_APP_VERSION_NAME = "2.2.6"
 EMAS_APP_VERSION_CODE = "229"
+# Notification centre label for "Vehicle" messages (app: NotificationType.Vehicle);
+# remote-control results are reported to the phone and appear here.
+EMAS_NOTIFY_VEHICLE_LABEL = "1828712894096556033"
 CAPTCHA_FILENAME = "proton_ev_captcha.png"

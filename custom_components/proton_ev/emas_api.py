@@ -92,12 +92,13 @@ class EmasApi:
         return {"X-AGENT-TYPE": "android", "ACCEPT-LANGUAGE": "en", **common}
 
     async def _request(
-        self, method: str, path: str, body: dict[str, Any] | None = None, *, sdk: bool = False
+        self, method: str, path: str, body: dict[str, Any] | None = None, *,
+        sdk: bool = False, params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         url = EMAS_API_BASE + path.lstrip("/")
         try:
             async with self._session.request(
-                method, url, json=body if method != "GET" else None,
+                method, url, json=body if method != "GET" else None, params=params,
                 headers=self._headers(sdk), timeout=TIMEOUT,
             ) as resp:
                 if resp.status == 401:
@@ -113,9 +114,10 @@ class EmasApi:
         return payload
 
     async def _data(
-        self, method: str, path: str, body: dict[str, Any] | None = None, *, sdk: bool = False
+        self, method: str, path: str, body: dict[str, Any] | None = None, *,
+        sdk: bool = False, params: dict[str, Any] | None = None,
     ) -> Any:
-        payload = await self._request(method, path, body, sdk=sdk)
+        payload = await self._request(method, path, body, sdk=sdk, params=params)
         if payload.get("code") != 200:
             raise EmasError(f"{path}: {payload.get('msg') or 'error'} (code {payload.get('code')})")
         return payload.get("data")
@@ -173,6 +175,19 @@ class EmasApi:
     async def vehicle_control(self, request: dict[str, Any]) -> dict[str, Any]:
         """Send one remote command; the cloud answers at once with a requestId."""
         return await self._data("POST", "iot/function/vehicleControl", request, sdk=True) or {}
+
+    async def notifications(self, label_id: str, page_size: int = 10) -> list[dict[str, Any]]:
+        """The app's notification centre (NotificationApi.queryNotificationList), newest first.
+
+        Entries: {id, messageContent, templateLabelId, createTime, createTimeInt}.
+        """
+        data = await self._data(
+            "GET", "/information/mobileLog/queryPageList",
+            params={"currentPage": 1, "pageSize": page_size, "labelIdList": label_id},
+        )
+        if isinstance(data, dict):  # a page object instead of a bare list
+            data = data.get("records") or data.get("list") or []
+        return [n for n in data or [] if isinstance(n, dict)]
 
 
 def normalize_phone(value: str) -> str:
