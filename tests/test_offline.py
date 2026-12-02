@@ -29,6 +29,7 @@ const = importlib.import_module("proton_ev.const")
 ebox = importlib.import_module("proton_ev.ebox_api")
 emas = importlib.import_module("proton_ev.emas_api")
 car = importlib.import_module("proton_ev.emas_status")
+ctl = importlib.import_module("proton_ev.emas_control")
 
 
 def run(coro):
@@ -155,6 +156,7 @@ class FakeEmas:
     def __init__(self):
         self.login_bodies: list[dict] = []
         self.status_fails = False
+        self.commands: list[dict] = []
 
     def app(self):
         app = web.Application()
@@ -162,6 +164,9 @@ class FakeEmas:
         app.router.add_post("/auth/login", self.login)
         app.router.add_get("/basic/user/vehicle/list", self.vehicles)
         app.router.add_post("/iot/function/getVehicleStatus", self.status)
+        app.router.add_get("/basic/ability/vehicle/{vin}", self.ability)
+        app.router.add_post("/basic/vehicle/checkPinCode", self.check_pin)
+        app.router.add_post("/iot/function/vehicleControl", self.control)
         return app
 
     async def captcha(self, request):
@@ -196,6 +201,33 @@ class FakeEmas:
         if self.status_fails:  # what the real cloud answered for a live car
             return web.json_response({"code": 500, "msg": "Server abnormal."})
         return web.json_response({"code": 200, "data": {"vin": "VIN123", "stateOfCharge": "80", "centralLockingStatus": 2}})
+
+
+    def _sdk(self, request):
+        assert self._authed(request)
+        assert re.fullmatch(r"[0-9a-f]{32}", request.headers.get("REQUEST-ID", ""))
+
+    async def ability(self, request):
+        self._sdk(request)
+        return web.json_response({"code": 200, "data": {"vin": request.match_info["vin"], "capabilities": [
+            {"itemCode": "A001", "child": [{"itemCode": ctl.CAP_AC, "abilityValue": [
+                {"abilityCode": "TEMPERATURE_CONFIGURE", "value": "16,30"},
+                {"abilityCode": "TEMPERATURE_STEP_VALUE", "value": "0.5"},
+                {"abilityCode": "DEFAULT_START_TIME", "value": "10"},
+            ]}]},
+        ]}})
+
+    async def check_pin(self, request):
+        self._sdk(request)
+        body = await request.json()
+        if body != {"vin": "VIN123", "pinCode": hashlib.md5(b"1234").hexdigest()}:
+            return web.json_response({"code": 100003001, "msg": "PIN code error"})
+        return web.json_response({"code": 200, "data": None})
+
+    async def control(self, request):
+        self._sdk(request)
+        self.commands.append(await request.json())
+        return web.json_response({"code": 200, "data": {"requestId": "r1", "timestamp": 1, "vin": "VIN123"}})
 
 
 def test_emas_captcha_login_and_status(monkeypatch):
@@ -280,3 +312,52 @@ def test_emas_plug_lock_and_openings():
     assert car.trunk_open({"trunkOpenStatus": 1}) is True
     assert car.climate_on({"preClimateActive": "false"}) is False
     assert car.tyre_warning({"tyrePreWarningLeftFront": 1}) is True
+
+
+# --- e.MAS remote commands ---------------------------------------------------------------
+
+
+def test_emas_command_requests_match_app():
+    assert ctl.build_request(ctl.LOCK, "V") == {"serviceKey": "RDL-OFF", "vin": "V"}
+    assert ctl.build_request(ctl.AC_ON, "V", duration=10, temperature=22) == {
+        "serviceKey": "RCE-ON", "vin": "V", "duration": 10,
+        "parameters": [{"key": "rce.temp", "stringVal": "22.0"}],
+    }
+    assert ctl.build_request(ctl.AC_TEMPERATURE, "V", temperature=21.5)["parameters"][0]["stringVal"] == "21.5"
+    assert ctl.FLASH_LIGHTS == "RHL-LIGHT" and ctl.CHARGE_START == "RCS-ChargingStart"
+
+
+def test_emas_ac_spec_from_capabilities():
+    default = ctl.ac_spec([])
+    assert (default.min_temp, default.max_temp, default.step, default.duration) == (15.5, 28.0, 1.0, None)
+    caps = [{"itemCode": "X", "child": [{"itemCode": ctl.CAP_AC, "abilityValue": [
+        {"abilityCode": "TEMPERATURE_CONFIGURE", "value": "16,30"},
+        {"abilityCode": "TEMPERATURE_STEP_VALUE", "value": "0.5"},
+        {"abilityCode": "DEFAULT_START_TIME", "value": "15"},
+    ]}]}]
+    spec = ctl.ac_spec(caps)
+    assert (spec.min_temp, spec.max_temp, spec.step, spec.duration) == (16.0, 30.0, 0.5, 15)
+    assert spec.clamp(22.3) == 22.5 and spec.clamp(40) == 30.0 and spec.clamp(5) == 16.0
+    shift = ctl.ac_spec([{"itemCode": ctl.CAP_AC, "abilityValue": [{"abilityCode": "TEMPERATURE_CONTROL_TYPE", "value": "SHIFT"}]}])
+    assert shift.levels and shift.clamp(26) == 24.0 and shift.clamp(16) == 17.0
+    assert ctl.control_disabled([{"itemCode": "Y", "child": [{"itemCode": ctl.CAP_DISABLE_CONTROL}]}])
+    assert not ctl.control_disabled(caps)
+
+
+def test_emas_command_calls(monkeypatch):
+    fake = FakeEmas()
+
+    async def scenario(base):
+        monkeypatch.setattr(emas, "EMAS_API_BASE", base)
+        async with aiohttp.ClientSession() as s:
+            api = emas.EmasApi(s, "dev1", token="AT")
+            caps = await api.capabilities("VIN123")
+            assert ctl.ac_spec(caps).duration == 10
+            await api.check_pin("VIN123", emas.md5_hex("1234"))
+            with pytest.raises(emas.EmasError):
+                await api.check_pin("VIN123", emas.md5_hex("0000"))
+            reply = await api.vehicle_control(ctl.build_request(ctl.AC_ON, "VIN123", duration=10, temperature=23))
+            assert reply["requestId"] == "r1"
+            assert fake.commands[-1]["parameters"] == [{"key": "rce.temp", "stringVal": "23.0"}]
+
+    run(_with_server(fake.app(), scenario))

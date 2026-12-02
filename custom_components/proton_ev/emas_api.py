@@ -159,6 +159,21 @@ class EmasApi:
     async def vehicle_status(self, vin: str) -> dict[str, Any]:
         return await self._data("POST", "iot/function/getVehicleStatus", {"vin": vin}, sdk=True) or {}
 
+    async def capabilities(self, vin: str) -> list[dict[str, Any]]:
+        """What the car supports (A/C range, default run time, remote control lock-out)."""
+        data = await self._data("GET", f"basic/ability/vehicle/{vin}", sdk=True)
+        if isinstance(data, list):
+            return data
+        return (data or {}).get("capabilities") or [] if isinstance(data, dict) or data is None else []
+
+    async def check_pin(self, vin: str, pin_md5: str) -> None:
+        """App: checkPinCode -> {vin, pinCode: md5(pin)} before a remote command."""
+        await self._data("POST", "basic/vehicle/checkPinCode", {"vin": vin, "pinCode": pin_md5}, sdk=True)
+
+    async def vehicle_control(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send one remote command; the cloud answers at once with a requestId."""
+        return await self._data("POST", "iot/function/vehicleControl", request, sdk=True) or {}
+
 
 def normalize_phone(value: str) -> str:
     """The app sends country code (no +) followed by the number without its trunk 0.

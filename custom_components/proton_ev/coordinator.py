@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from datetime import timedelta
 import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util.ssl import client_context
 
-from .const import DOMAIN, EBOX_CHARGING_CODES
+from . import emas_control as ctl
+from .const import CONF_PIN_MD5, DOMAIN, EBOX_CHARGING_CODES
 from .ebox_api import EboxApi, EboxAuthError, EboxError, EboxPush
 from .emas_api import EmasApi, EmasAuthError, EmasError
 
@@ -127,6 +131,9 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         )
         self.api = api
         self._status_failing: set[str] = set()
+        self.capabilities: dict[str, list[dict[str, Any]]] = {}
+        self._command_lock = asyncio.Lock()
+        self._refresh_unsubs: list[Callable[[], None]] = []
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         if not self.api.token:
@@ -139,6 +146,8 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 if not vin:
                     continue
                 data[vin] = {"vehicle": vehicle, **await self._status(vin)}
+                if vin not in self.capabilities:
+                    self.capabilities[vin] = await self._capabilities(vin)
         except EmasAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except EmasError as err:
@@ -163,3 +172,66 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             self._status_failing.discard(vin)
             _LOGGER.info("e.MAS car status is back")
         return {"status": status, "status_error": None}
+
+    async def _capabilities(self, vin: str) -> list[dict[str, Any]]:
+        try:
+            return await self.api.capabilities(vin)
+        except EmasAuthError:
+            raise
+        except EmasError as err:
+            _LOGGER.debug("e.MAS capabilities unavailable, using app defaults: %s", err)
+            return []
+
+    def ac_spec(self, vin: str) -> ctl.AcSpec:
+        return ctl.ac_spec(self.capabilities.get(vin))
+
+    async def async_command(
+        self, vin: str, service_key: str, *, duration: int | None = None, temperature: float | None = None
+    ) -> None:
+        """Send one remote command the way the app does: PIN check, command, then re-read status."""
+        if self._command_lock.locked():
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_busy")
+        async with self._command_lock:
+            if ctl.control_disabled(self.capabilities.get(vin)):
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="control_disabled")
+            pin_md5 = self.config_entry.options.get(CONF_PIN_MD5)
+            try:
+                if pin_md5:
+                    try:
+                        await self.api.check_pin(vin, pin_md5)
+                    except EmasAuthError:
+                        raise
+                    except EmasError as err:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN, translation_key="pin_failed",
+                            translation_placeholders={"error": str(err)},
+                        ) from err
+                request = ctl.build_request(service_key, vin, duration=duration, temperature=temperature)
+                _LOGGER.debug("Sending e.MAS command %s", service_key)
+                await self.api.vehicle_control(request)
+            except EmasAuthError as err:
+                self.config_entry.async_start_reauth(self.hass)
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="reauth_needed") from err
+            except EmasError as err:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="command_failed",
+                    translation_placeholders={"error": str(err)},
+                ) from err
+        self._schedule_refreshes()
+
+    @callback
+    def _schedule_refreshes(self) -> None:
+        """The car answers through the app's push channel; re-reading status shows the result."""
+        self.cancel_refreshes()
+
+        @callback
+        def _refresh(_now: Any) -> None:
+            self.hass.async_create_task(self.async_request_refresh())
+
+        self._refresh_unsubs = [async_call_later(self.hass, delay, _refresh) for delay in (15, 45, 90)]
+
+    @callback
+    def cancel_refreshes(self) -> None:
+        for unsub in self._refresh_unsubs:
+            unsub()
+        self._refresh_unsubs = []

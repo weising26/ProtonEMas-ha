@@ -25,7 +25,10 @@ from .ebox_api import EboxApi
 from .emas_api import EmasApi
 
 EBOX_PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
-EMAS_PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.DEVICE_TRACKER]
+EMAS_PLATFORMS = [
+    Platform.SENSOR, Platform.BINARY_SENSOR, Platform.DEVICE_TRACKER,
+    Platform.BUTTON, Platform.CLIMATE, Platform.LOCK, Platform.SWITCH,
+]
 
 ProtonEvConfigEntry: TypeAlias = ConfigEntry[EboxCoordinator | EmasCoordinator]
 
@@ -52,6 +55,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ProtonEvConfigEntry) -> 
     if isinstance(coordinator, EboxCoordinator):
         await coordinator.async_start_push()
         entry.async_on_unload(coordinator.async_stop_push)
+    else:
+        entry.async_on_unload(coordinator.cancel_refreshes)
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_on_options))
     await hass.config_entries.async_forward_entry_setups(entry, _platforms(entry))

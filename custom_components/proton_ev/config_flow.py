@@ -26,6 +26,7 @@ from homeassistant.const import CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.http import KEY_HASS
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 
 from .const import (
     ACCOUNT_EBOX,
@@ -36,6 +37,7 @@ from .const import (
     CONF_EMAIL,
     CONF_PASSWORD_ENC,
     CONF_PHONE,
+    CONF_PIN_MD5,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN_EXPIRES_AT,
     DEFAULT_EBOX_SCAN_INTERVAL,
@@ -50,7 +52,9 @@ from .emas_api import (
     ERR_SHOULD_RESET_PASSWORD,
     EmasApi,
     EmasError,
+    EmasAuthError,
     EmasLoginError,
+    md5_hex,
     normalize_phone,
 )
 
@@ -249,25 +253,64 @@ class ProtonEvConfigFlow(ConfigFlow, domain=DOMAIN):
         self.hass.data.get(_CAPTCHA_STORE, {}).pop(self.flow_id, None)
 
 
+CONF_PIN = "pin"
+CONF_CLEAR_PIN = "clear_pin"
+
+
 class ProtonEvOptionsFlow(OptionsFlow):
-    """Polling interval."""
+    """Polling interval, and for the car the remote-control PIN."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        entry = self.config_entry
+        is_car = entry.data[CONF_ACCOUNT_TYPE] == ACCOUNT_EMAS
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
-        default = (
-            DEFAULT_EBOX_SCAN_INTERVAL
-            if self.config_entry.data[CONF_ACCOUNT_TYPE] == ACCOUNT_EBOX
-            else DEFAULT_EMAS_SCAN_INTERVAL
-        )
-        current = self.config_entry.options.get(CONF_SCAN_INTERVAL, default)
+            options: dict[str, Any] = {CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL]}
+            pin = (user_input.get(CONF_PIN) or "").strip()
+            if is_car and not user_input.get(CONF_CLEAR_PIN):
+                if pin:
+                    if not pin.isdigit():
+                        errors[CONF_PIN] = "invalid_pin_format"
+                    else:
+                        error = await self._verify_pin(md5_hex(pin))
+                        if error:
+                            errors["base" if error == "cannot_connect" else CONF_PIN] = error
+                        else:
+                            options[CONF_PIN_MD5] = md5_hex(pin)
+                elif entry.options.get(CONF_PIN_MD5):
+                    options[CONF_PIN_MD5] = entry.options[CONF_PIN_MD5]
+            if not errors:
+                return self.async_create_entry(data=options)
+
+        default = DEFAULT_EMAS_SCAN_INTERVAL if is_car else DEFAULT_EBOX_SCAN_INTERVAL
+        schema: dict[Any, Any] = {
+            vol.Required(CONF_SCAN_INTERVAL, default=entry.options.get(CONF_SCAN_INTERVAL, default)): vol.All(
+                vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=3600)
+            )
+        }
+        if is_car:
+            schema[vol.Optional(CONF_PIN)] = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+            schema[vol.Optional(CONF_CLEAR_PIN, default=False)] = bool
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_SCAN_INTERVAL, default=current): vol.All(
-                        vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=3600)
-                    )
-                }
-            ),
+            data_schema=vol.Schema(schema),
+            errors=errors,
+            description_placeholders={
+                "pin_state": "set" if entry.options.get(CONF_PIN_MD5) else "not set",
+            },
         )
+
+    async def _verify_pin(self, pin_md5: str) -> str | None:
+        """Check the PIN once with the cloud, so a typo can't fail every later command."""
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        if coordinator is None or not coordinator.data:
+            return None  # not loaded: it is checked again before each command
+        vin = next(iter(coordinator.data))
+        try:
+            await coordinator.api.check_pin(vin, pin_md5)
+        except EmasAuthError:
+            return "cannot_connect"
+        except EmasError as err:
+            _LOGGER.info("e.MAS PIN check failed: %s", err)
+            return "invalid_pin"
+        return None

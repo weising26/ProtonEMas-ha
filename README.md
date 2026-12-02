@@ -2,8 +2,10 @@
 
 Read your **PROTON e.MAS** car and **e.BOX** home charger in Home Assistant.
 Built from what the official apps do (see "How it talks to the cloud" below).
-This first version only **reads**: it never locks, unlocks, starts the A/C or
-starts/stops charging.
+The charger is read-only. For the car it also offers a **low-risk set of remote
+controls**: lock, flash lights, horn + lights, A/C on/off with temperature, and
+start/stop charging. Unlocking, remote start, windows and sunroof are deliberately
+not offered.
 
 ## What you get
 
@@ -36,6 +38,31 @@ plus a poll every 60 s)
 | Tyre pressure ×4 | kPa |
 | Distance / days to service, Last update from car | diagnostic |
 | Location | device tracker |
+
+**e.MAS car controls**
+
+| Entity | What it sends (same as the app) |
+|---|---|
+| Car lock | `RDL-OFF` to lock. Unlock is refused in Home Assistant; use the e.MAS app |
+| Air conditioning (climate) | Cool = `RCE-ON` with your target temperature and the car's default run time; Off = `RCE-OFF`; changing the temperature while it runs = `RCE-Temperature` |
+| Flash lights (button) | `RHL-LIGHT` |
+| Horn and lights (button, disabled by default) | `RHL-HornAndLight` |
+| Charging control (switch) | `RCS-ChargingStart` / `RCS-ChargingStop`; refuses to start when the car reports it isn't plugged in |
+
+How a command works:
+
+- If you saved a remote-control PIN (integration **Configure**), it is checked with
+  the cloud first (`checkPinCode`), exactly like the app's PIN dialog. Only the MD5 of
+  the PIN is stored, which is the form the app sends.
+- The command goes to `iot/function/vehicleControl`; the cloud answers at once. The
+  car's own result arrives in the app over a push channel this integration doesn't
+  use, so instead the car status is read again 15, 45 and 90 seconds later.
+- One command at a time. The A/C range, step and run time come from the car's
+  capabilities (`basic/ability/vehicle/{vin}`); without them the app's defaults are
+  used (15.5–28 °C). If the cloud marks remote control as disabled for the car,
+  commands are refused.
+- Each command wakes the car's telematics unit. Don't run them from tight loops in
+  automations; it costs 12 V battery.
 
 ## Install
 

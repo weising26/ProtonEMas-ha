@@ -50,11 +50,19 @@
   "options": {
     "step": {
       "init": {
-        "title": "Polling",
+        "title": "Options",
+        "description": "Car remote-control PIN: {pin_state}. If your e.MAS app asks for a PIN before remote commands, enter it here; it is checked once with the cloud and only its MD5 (the form the app sends) is stored. Leave it empty to keep the current one.",
         "data": {
-          "scan_interval": "Poll every (seconds)"
+          "scan_interval": "Poll every (seconds)",
+          "pin": "Remote-control PIN (car only)",
+          "clear_pin": "Remove the saved PIN"
         }
       }
+    },
+    "error": {
+      "invalid_pin_format": "The PIN is digits only.",
+      "invalid_pin": "The e.MAS cloud did not accept this PIN. Too many wrong tries can lock remote control in the app.",
+      "cannot_connect": "Could not reach the e.MAS cloud, or the sign-in has expired."
     }
   },
   "entity": {
@@ -209,6 +217,52 @@
       "tyre_warning": {
         "name": "Tyre warning"
       }
+    },
+    "button": {
+      "flash_lights": {
+        "name": "Flash lights"
+      },
+      "horn_and_lights": {
+        "name": "Horn and lights"
+      }
+    },
+    "lock": {
+      "car_lock": {
+        "name": "Car lock"
+      }
+    },
+    "switch": {
+      "charging_control": {
+        "name": "Charging control"
+      }
+    },
+    "climate": {
+      "air_conditioning": {
+        "name": "Air conditioning"
+      }
+    }
+  },
+  "exceptions": {
+    "command_busy": {
+      "message": "Another car command is still being sent. Try again in a moment."
+    },
+    "control_disabled": {
+      "message": "Remote control is turned off for this car in the e.MAS cloud."
+    },
+    "pin_failed": {
+      "message": "The e.MAS cloud did not accept the saved PIN ({error}). Check it in the integration options."
+    },
+    "command_failed": {
+      "message": "The car cloud refused the command: {error}"
+    },
+    "reauth_needed": {
+      "message": "The e.MAS sign-in has expired. Re-authenticate the integration, then try again."
+    },
+    "unlock_not_supported": {
+      "message": "Unlocking is not available from Home Assistant. Use the e.MAS app."
+    },
+    "not_plugged_in": {
+      "message": "The car is not plugged in."
     }
   }
 }

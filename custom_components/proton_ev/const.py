@@ -19,6 +19,7 @@ CONF_ACCESS_TOKEN = "access_token"
 CONF_TOKEN_EXPIRES_AT = "token_expires_at"
 
 CONF_SCAN_INTERVAL = "scan_interval"
+CONF_PIN_MD5 = "pin_md5"  # e.MAS remote-control PIN, kept only as the MD5 the cloud expects
 DEFAULT_EBOX_SCAN_INTERVAL = 60  # seconds; MQTT pushes live changes in between
 DEFAULT_EMAS_SCAN_INTERVAL = 300  # seconds
 MIN_SCAN_INTERVAL = 30
