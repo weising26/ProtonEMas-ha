@@ -1,0 +1,5 @@
+{
+  "name": "Proton EV (e.MAS car + e.BOX charger)",
+  "homeassistant": "2025.1.0",
+  "render_readme": true
+}

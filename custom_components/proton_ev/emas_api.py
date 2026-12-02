@@ -1,0 +1,165 @@
+"""Client for the PROTON e.MAS connected-car cloud (ACO Tech platform).
+
+Mirrors the official e.MAS app (recovered from its APK): a Bearer token from
+POST /auth/login, which needs an image captcha from GET /auth/img/code, then
+read-only vehicle calls under iot/function and basic/user. There is no refresh
+call in the app; when the token stops working it logs in again, which here
+means Home Assistant asks you to re-authenticate.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import logging
+from typing import Any
+
+import aiohttp
+
+from .const import (
+    EMAS_API_BASE,
+    EMAS_APP_VERSION_CODE,
+    EMAS_APP_VERSION_NAME,
+    EMAS_LOGIN_GRANT,
+)
+
+_LOGGER = logging.getLogger(__name__)
+TIMEOUT = aiohttp.ClientTimeout(total=30)
+
+# Error codes the app's LoginViewModel handles.
+ERR_ACCOUNT_OR_PASSWORD = 100002901
+ERR_SHOULD_RESET_PASSWORD = 100002902
+ERR_SHOULD_LOGIN_WITH_OTP = 100002909
+
+
+class EmasError(Exception):
+    """Generic e.MAS API error."""
+
+
+class EmasAuthError(EmasError):
+    """Token missing, expired or rejected; the user must log in again."""
+
+
+class EmasLoginError(EmasError):
+    """The login itself was rejected; `code` is the server's error code."""
+
+    def __init__(self, code: int | None, msg: str) -> None:
+        super().__init__(msg)
+        self.code = code
+
+
+def md5_hex(text: str) -> str:
+    return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+
+def decode_captcha_image(img: str) -> bytes:
+    """The captcha arrives as Base64, with or without a data: URL prefix."""
+    if img.startswith("data:") and "," in img:
+        img = img.split(",", 1)[1]
+    return base64.b64decode(img)
+
+
+class EmasApi:
+    """Thin async client. `token` is None until login succeeds."""
+
+    def __init__(self, session: aiohttp.ClientSession, device_id: str, token: str | None = None) -> None:
+        self._session = session
+        self._device_id = device_id
+        self.token = token
+
+    def _headers(self) -> dict[str, str]:
+        # The same fixed headers the app's HeaderInterceptor adds to every call.
+        return {
+            "X-AGENT-TYPE": "android",
+            "ACCEPT-LANGUAGE": "en",
+            "Authorization": f"Bearer {self.token}" if self.token else "",
+            "VERSION-NAME": EMAS_APP_VERSION_NAME,
+            "VERSION-CODE": EMAS_APP_VERSION_CODE,
+            "X-EQUIPMENT-TYPE": "e_Mas",
+            "X-EQUIPMENT-BRAND": "HomeAssistant",
+            "X-EQUIPMENT-MODEL": "HomeAssistant",
+            "X-EQUIPMENT-OS-VERSION": "14",
+            "X-AGENT-VERSION": "34",
+            "Content-Type": "application/json",
+            "CLIENT-ID": "android",
+            "TENANT-ID": "e_Mas",
+            "APP-NAME": "Proton_e.Mas",
+        }
+
+    async def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        url = EMAS_API_BASE + path.lstrip("/")
+        try:
+            async with self._session.request(
+                method, url, json=body if method != "GET" else None,
+                headers=self._headers(), timeout=TIMEOUT,
+            ) as resp:
+                if resp.status == 401:
+                    raise EmasAuthError("token rejected (HTTP 401)")
+                resp.raise_for_status()
+                payload = await resp.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            raise EmasError(f"{path}: {err}") from err
+        if not isinstance(payload, dict):
+            raise EmasError(f"{path}: unexpected response")
+        if payload.get("code") == 401:
+            raise EmasAuthError(payload.get("msg") or "token rejected")
+        return payload
+
+    async def _data(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        payload = await self._request(method, path, body)
+        if payload.get("code") != 200:
+            raise EmasError(f"{path}: {payload.get('msg') or payload.get('code')}")
+        return payload.get("data")
+
+    # --- login ---------------------------------------------------------------
+
+    async def captcha(self) -> tuple[str, bytes]:
+        """Return (uuid, image bytes) for a fresh login captcha."""
+        data = await self._data("GET", "/auth/img/code") or {}
+        if not data.get("uuid") or not data.get("img"):
+            raise EmasError("captcha response missing uuid/img")
+        return data["uuid"], decode_captcha_image(data["img"])
+
+    async def login(self, phone: str, password: str, captcha_uuid: str, captcha_code: str) -> dict[str, Any]:
+        """Log in; returns the LoginResponse (accessToken, expireIn, ...)."""
+        payload = await self._request(
+            "POST",
+            "/auth/login",
+            {
+                "phoneNumber": phone,
+                "password": md5_hex(password),
+                "deviceId": self._device_id,
+                "uuid": captcha_uuid,
+                "code": captcha_code,
+                "grantType": EMAS_LOGIN_GRANT,
+            },
+        )
+        if payload.get("code") != 200:
+            raise EmasLoginError(payload.get("code"), payload.get("msg") or "login rejected")
+        data = payload.get("data") or {}
+        if not data.get("accessToken"):
+            raise EmasError("login response had no accessToken")
+        self.token = data["accessToken"]
+        return data
+
+    # --- read-only vehicle data ------------------------------------------------
+
+    async def vehicles(self) -> list[dict[str, Any]]:
+        return await self._data("GET", "basic/user/vehicle/list") or []
+
+    async def vehicle_status(self, vin: str) -> dict[str, Any]:
+        return await self._data("POST", "iot/function/getVehicleStatus", {"vin": vin}) or {}
+
+
+def normalize_phone(value: str) -> str:
+    """The app sends country code (no +) followed by the number without its trunk 0.
+
+    Accepts the ways people usually type a Malaysian number: 012..., 6012..., +60 12..., 60012...
+    """
+    digits = "".join(c for c in value if c.isdigit())
+    if digits.startswith("600"):
+        return "60" + digits[3:]
+    if digits.startswith("0"):
+        return "60" + digits[1:]
+    return digits

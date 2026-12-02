@@ -1,0 +1,110 @@
+# Proton EV for Home Assistant
+
+Read your **PROTON e.MAS** car and **e.BOX** home charger in Home Assistant.
+Built from what the official apps do (see "How it talks to the cloud" below).
+This first version only **reads**: it never locks, unlocks, starts the A/C or
+starts/stops charging.
+
+## What you get
+
+**e.BOX charger** (one device per charger, updated live over the charger cloud's MQTT,
+plus a poll every 60 s)
+
+| Entity | Notes |
+|---|---|
+| Status | unavailable / available / preparing / charging / faulted / reserved / occupied; raw code in attributes |
+| Charging | on while the charger reports a charging state |
+| Online | off when the charger reports status 0 (offline) |
+| Charging power | kW |
+| Session energy | kWh for the running session |
+| Total energy | lifetime kWh (works in the Energy dashboard) |
+| Session duration | |
+| Voltage / current L1 (L2, L3 disabled by default) | |
+| Error code | vendor error code, if any |
+
+**e.MAS car** (one device per car, polled every 5 minutes)
+
+| Entity | Notes |
+|---|---|
+| Battery, Range, Odometer | |
+| Charging state | the app's 16 states: not charging, AC / DC / DC fast / DC boost / wireless charging, AC heating, scheduled, stopped, completed, errors |
+| Charging, Plugged in, Time to full | plugged in = AC or DC gun connected |
+| Lock | "Unlocked" when the central lock isn't locked |
+| Doors, Windows, Boot, Bonnet, Sunroof, Charge port lid | per-door / per-window detail in attributes |
+| Climate | pre-climate running |
+| Outside / cabin temperature | |
+| Tyre pressure ×4 | kPa |
+| Distance / days to service, Last update from car | diagnostic |
+| Location | device tracker |
+
+## Install
+
+**With HACS:** HACS → ⋮ → **Custom repositories** → add
+`https://github.com/weising26/ProtonEMas-ha` as type **Integration**, download
+**Proton EV**, restart Home Assistant, then continue from step 3 below.
+
+**By hand:**
+
+1. Copy the `custom_components/proton_ev` folder into your Home Assistant
+   `/config/custom_components/` folder (with the File editor or Advanced SSH app,
+   or Samba).
+2. Restart Home Assistant.
+3. **Settings → Devices & services → Add integration → Proton EV**.
+4. Pick **e.BOX home charger** (email + password) or **e.MAS car**
+   (phone number, password, then type the code from the picture). `012-345 6789`,
+   `+60 12-345 6789` and `60123456789` all work.
+   Add the integration twice to get both.
+
+### About the car login
+
+- The e.MAS cloud asks for a picture code on every password login, so Home
+  Assistant can't sign in again on its own. When the car's session ends,
+  Home Assistant shows a **Re-authenticate** prompt; enter your password and a new code.
+- Your car password is used once and **not stored**. Only the session token is kept.
+- The charger password is stored in the same encrypted form the e.BOX app sends,
+  so Home Assistant can sign in again automatically.
+
+## Try your logins first (optional)
+
+On a PC with Python:
+
+```
+pip install aiohttp cryptography
+python tools/probe.py ebox
+python tools/probe.py emas
+```
+
+It prints exactly what the cloud returns, which is the quickest way to spot a field
+that doesn't match.
+
+## How it talks to the cloud
+
+| | e.BOX charger | e.MAS car |
+|---|---|---|
+| API | `https://mbeu.joysonquin.com:11443/btxny/` | `https://emas-app.acotech.my:8443/` |
+| Login | `account/v1/login` `{name, password: AES-128-CBC+Base64}` → `data.token` | `GET /auth/img/code` → `POST /auth/login` `{phoneNumber, password: MD5, deviceId, uuid, code, grantType: appPhoneNumberPassword}` → `data.accessToken` |
+| Auth header | `mb: <token>` | `Authorization: Bearer <token>` + `TENANT-ID: e_Mas` etc. |
+| Data | `device/v1/queryDeviceList`, `queryDeviceChargingInfo {id}`, `queryOwnerDeviceList` | `GET basic/user/vehicle/list`, `POST iot/function/getVehicleStatus {vin}` |
+| Live | MQTT over WSS `mbeu.joysonquin.com:18883/mqtt`, topic `<deviceNumber>/s2c/command/connectorState`, credentials from `account/v1/mqttAccountInfo` | — |
+
+## Known unknowns
+
+These were read from the apps' code, not yet confirmed against a live account:
+
+- Whether signing in from Home Assistant signs the e.MAS phone app out
+  (some car clouds allow only one session).
+- How long an e.MAS token lasts (`expireIn`).
+- Whether the car cloud reports live charging states the same way when charging
+  away from home (the codes match the app; field values on a real car may still surprise).
+- The exact field in the charger owner list that identifies each charger
+  (the integration tries `deviceNumber`, `deviceId`, then `id`).
+
+## Tests
+
+```
+pip install aiohttp cryptography paho-mqtt pytest
+python -m pytest tests -q
+```
+
+Runs both clients against fake servers and checks the car-status rules;
+no Home Assistant or accounts needed.

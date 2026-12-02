@@ -1,0 +1,268 @@
+"""Offline tests: the API clients against fake e.BOX / e.MAS servers.
+
+Run:  python -m pytest tests -q     (needs aiohttp, cryptography, paho-mqtt, pytest)
+No Home Assistant and no real accounts needed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import sys
+import types
+
+import aiohttp
+from aiohttp import web
+import pytest
+
+PKG_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "proton_ev"
+if "proton_ev" not in sys.modules:
+    pkg = types.ModuleType("proton_ev")
+    pkg.__path__ = [str(PKG_DIR)]
+    sys.modules["proton_ev"] = pkg
+const = importlib.import_module("proton_ev.const")
+ebox = importlib.import_module("proton_ev.ebox_api")
+emas = importlib.import_module("proton_ev.emas_api")
+car = importlib.import_module("proton_ev.emas_status")
+
+
+def run(coro):
+    return asyncio.new_event_loop().run_until_complete(coro)
+
+
+# --- pure helpers --------------------------------------------------------------------
+
+
+def test_encrypt_password_matches_app_scheme():
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    enc = ebox.encrypt_password("Secret12345A")
+    raw = base64.b64decode(enc)
+    dec = Cipher(algorithms.AES(const.EBOX_AES_KEY), modes.CBC(const.EBOX_AES_IV)).decryptor()
+    unpad = padding.PKCS7(128).unpadder()
+    assert unpad.update(dec.update(raw) + dec.finalize()) + unpad.finalize() == b"Secret12345A"
+    assert len(raw) == 16
+
+
+def test_md5_and_captcha_decode():
+    assert emas.md5_hex("abc") == "900150983cd24fb0d6963f7d28e17f72"
+    png = b"\x89PNG fake"
+    b64 = base64.b64encode(png).decode()
+    assert emas.decode_captcha_image(b64) == png
+    assert emas.decode_captcha_image("data:image/png;base64," + b64) == png
+
+
+def test_ebox_status_map_matches_app_groups():
+    m = const.EBOX_STATUS_MAP
+    assert [m[c] for c in (0, 1, 2, 3, 4, 5, 7, 8, 13)] == [
+        "unavailable", "available", "preparing", "charging", "charging", "charging",
+        "faulted", "reserved", "occupied",
+    ]
+    assert set(m.values()) <= set(const.EBOX_STATUS_OPTIONS)
+
+
+# --- e.BOX client against a fake server -------------------------------------------------
+
+
+class FakeEbox:
+    def __init__(self):
+        self.logins = 0
+        self.expire_next = False
+        self.seen_headers: list[dict] = []
+
+    def app(self):
+        app = web.Application()
+        app.router.add_post("/btxny/{path:.*}", self.handle)
+        return app
+
+    async def handle(self, request: web.Request):
+        path = request.match_info["path"]
+        body = await request.json()
+        self.seen_headers.append(dict(request.headers))
+        if path == "account/v1/login":
+            self.logins += 1
+            ok = body == {"name": "me@example.com", "password": ebox.encrypt_password("pw")}
+            if not ok:
+                return web.json_response({"status": 1, "code": "100001", "msg": "bad password"})
+            return web.json_response({"status": 0, "data": {"token": f"tok{self.logins}"}})
+        if request.headers.get("mb") is None or self.expire_next:
+            self.expire_next = False
+            return web.json_response({"status": 1, "code": "401", "msg": "expired"})
+        if path == "device/v1/queryDeviceList":
+            return web.json_response({"status": 0, "data": [{"id": 7, "deviceNumber": "EB001", "deviceName": "Garage", "ratedPower": 7, "status": 3}]})
+        if path == "device/v1/queryDeviceChargingInfo":
+            assert body == {"id": 7}
+            return web.json_response({"status": 0, "data": {"status": 3, "power": 6.9, "energy": 12.3, "chargingTime": 3600}})
+        return web.json_response({"status": 1, "code": "404", "msg": path})
+
+
+async def _with_server(app, fn):
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        return await fn(f"http://127.0.0.1:{port}/")
+    finally:
+        await runner.cleanup()
+
+
+def test_ebox_login_poll_and_relogin(monkeypatch):
+    fake = FakeEbox()
+
+    async def scenario(base):
+        monkeypatch.setattr(ebox, "EBOX_API_BASE", base + "btxny/")
+        async with aiohttp.ClientSession() as s:
+            bad = ebox.EboxApi(s, "me@example.com", ebox.encrypt_password("wrong"))
+            with pytest.raises(ebox.EboxAuthError):
+                await bad.login()
+            api = ebox.EboxApi(s, "me@example.com", ebox.encrypt_password("pw"))
+            devices = await api.devices()  # logs in on first use
+            assert devices[0]["deviceNumber"] == "EB001"
+            fake.expire_next = True  # server rejects the token once
+            info = await api.charging_info(7)
+            assert info["power"] == 6.9
+            assert fake.logins == 3  # bad + first + relogin
+            assert fake.seen_headers[-1]["mb"] == "tok3"
+            assert fake.seen_headers[-1]["language"] == "en_US"
+
+    run(_with_server(fake.app(), scenario))
+
+
+def test_ebox_push_parses_topic_and_payload():
+    got = []
+    loop = asyncio.new_event_loop()
+    push = ebox.EboxPush(loop, None, lambda n, p: got.append((n, p)))
+    msg = types.SimpleNamespace(topic="EB001/s2c/command/connectorState", payload=json.dumps({"connectorSerial": 1, "connectorState": 3}).encode())
+    push._handle_message(None, None, msg)
+    push._handle_message(None, None, types.SimpleNamespace(topic="EB001/x", payload=b"not json"))
+    loop.call_soon(loop.stop)
+    loop.run_forever()
+    assert got == [("EB001", {"connectorSerial": 1, "connectorState": 3})]
+
+
+# --- e.MAS client against a fake server ---------------------------------------------------
+
+
+class FakeEmas:
+    def __init__(self):
+        self.login_bodies: list[dict] = []
+
+    def app(self):
+        app = web.Application()
+        app.router.add_get("/auth/img/code", self.captcha)
+        app.router.add_post("/auth/login", self.login)
+        app.router.add_get("/basic/user/vehicle/list", self.vehicles)
+        app.router.add_post("/iot/function/getVehicleStatus", self.status)
+        return app
+
+    async def captcha(self, request):
+        return web.json_response({"code": 200, "data": {"uuid": "u-1", "img": "data:image/png;base64," + base64.b64encode(b"IMG").decode()}})
+
+    async def login(self, request):
+        body = await request.json()
+        self.login_bodies.append(body)
+        if body["code"] != "abcd":
+            return web.json_response({"code": 100002999, "msg": "captcha wrong"})
+        if body["password"] != hashlib.md5(b"pw").hexdigest():
+            return web.json_response({"code": 100002901, "msg": "account or password error"})
+        return web.json_response({"code": 200, "data": {"accessToken": "AT", "expireIn": 86400}})
+
+    def _authed(self, request):
+        return request.headers.get("Authorization") == "Bearer AT" and request.headers.get("TENANT-ID") == "e_Mas"
+
+    async def vehicles(self, request):
+        if not self._authed(request):
+            return web.json_response({"code": 401, "msg": "unauthorized"})
+        return web.json_response({"code": 200, "data": [{"vin": "VIN123", "vehicleName": "e.MAS 7"}]})
+
+    async def status(self, request):
+        if not self._authed(request):
+            return web.Response(status=401)
+        assert await request.json() == {"vin": "VIN123"}
+        return web.json_response({"code": 200, "data": {"vin": "VIN123", "stateOfCharge": "80", "centralLockingStatus": 2}})
+
+
+def test_emas_captcha_login_and_status(monkeypatch):
+    fake = FakeEmas()
+
+    async def scenario(base):
+        monkeypatch.setattr(emas, "EMAS_API_BASE", base)
+        async with aiohttp.ClientSession() as s:
+            api = emas.EmasApi(s, "dev1")
+            uuid, image = await api.captcha()
+            assert (uuid, image) == ("u-1", b"IMG")
+            with pytest.raises(emas.EmasLoginError) as err:
+                await api.login("60123", "pw", uuid, "zzzz")
+            assert err.value.code == 100002999
+            with pytest.raises(emas.EmasLoginError) as err:
+                await api.login("60123", "bad", uuid, "abcd")
+            assert err.value.code == emas.ERR_ACCOUNT_OR_PASSWORD
+            login = await api.login("60123", "pw", uuid, "abcd")
+            assert login["accessToken"] == "AT"
+            assert fake.login_bodies[-1] == {
+                "phoneNumber": "60123", "password": hashlib.md5(b"pw").hexdigest(),
+                "deviceId": "dev1", "uuid": "u-1", "code": "abcd", "grantType": "appPhoneNumberPassword",
+            }
+            vehicles = await api.vehicles()
+            status = await api.vehicle_status(vehicles[0]["vin"])
+            assert status["stateOfCharge"] == "80"
+            # token gone -> auth error, which Home Assistant turns into a re-auth prompt
+            expired = emas.EmasApi(s, "dev1", token="old")
+            with pytest.raises(emas.EmasAuthError):
+                await expired.vehicles()
+            with pytest.raises(emas.EmasAuthError):
+                await expired.vehicle_status("VIN123")
+
+    run(_with_server(fake.app(), scenario))
+
+
+# --- e.MAS status rules ------------------------------------------------------------------
+
+
+def test_emas_phone_normalize():
+    assert emas.normalize_phone("012-345 6789") == "60123456789"
+    assert emas.normalize_phone("+60 12 345 6789") == "60123456789"
+    assert emas.normalize_phone("600123456789") == "60123456789"
+    assert emas.normalize_phone("60123456789") == "60123456789"
+
+
+def test_emas_charge_state_codes_match_app_enum():
+    assert car.charge_state(None) is None
+    assert car.charge_state("2") == "ac_charging"
+    assert car.charge_state(24) == "dc_fast_charging"
+    assert car.charge_state(25) == "ac_charging_user_stopped"
+    assert car.charge_state(4) == "ac_charging_completed"
+    assert car.charge_state(99) == "other"
+    assert car.charge_state(-1) == "other"
+    assert set(car.CHARGE_STATES.values()) | {"other"} == set(car.CHARGE_STATE_OPTIONS)
+    assert car.is_charging({"chargerState": 15}) is True
+    assert car.is_charging({"chargerState": 5}) is True
+    assert car.is_charging({"chargerState": 4}) is False
+    assert car.is_charging({"chargerState": 0}) is None
+    assert car.is_charging({}) is None
+
+
+def test_emas_plug_lock_and_openings():
+    assert car.plugged_in({"statusOfChargerConnection": 2}) is True
+    assert car.plugged_in({"statusOfChargerConnection": 0, "dcDcConnectStatus": 3}) is True
+    assert car.plugged_in({"statusOfChargerConnection": 0}) is False
+    assert car.plugged_in({"isPluggedIn": "true"}) is True
+    assert car.plugged_in({}) is None
+    assert car.is_locked({"centralLockingStatus": 2}) is True
+    assert car.is_locked({"centralLockingStatus": 1}) is False
+    assert car.is_locked({"doorLockStatusLeftFront": 2, "doorLockStatusRightFront": 3}) is True
+    assert car.is_locked({}) is None
+    closed = {f"doorOpenStatus{d}": 2 for d in car.DOORS}
+    assert car.any_door_open(closed) is False
+    assert car.any_door_open(closed | {"doorOpenStatusLeftRear": 1}) is True
+    assert car.any_window_open({"winStatusLeftFront": 0}) is False
+    assert car.trunk_open({"trunkOpenStatus": 1}) is True
+    assert car.climate_on({"preClimateActive": "false"}) is False
+    assert car.tyre_warning({"tyrePreWarningLeftFront": 1}) is True

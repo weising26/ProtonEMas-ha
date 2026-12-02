@@ -1,0 +1,19 @@
+{
+  "domain": "proton_ev",
+  "name": "Proton EV (e.MAS car + e.BOX charger)",
+  "codeowners": [
+    "@weising26"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http"
+  ],
+  "documentation": "https://github.com/weising26/ProtonEMas-ha",
+  "integration_type": "hub",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/weising26/ProtonEMas-ha/issues",
+  "requirements": [
+    "paho-mqtt>=2.1.0"
+  ],
+  "version": "0.1.0"
+}

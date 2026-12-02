@@ -1,0 +1,214 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Proton EV",
+        "description": "Which account do you want to add?",
+        "menu_options": {
+          "ebox": "e.BOX home charger",
+          "emas": "e.MAS car"
+        }
+      },
+      "ebox": {
+        "title": "e.BOX charger account",
+        "description": "Use the email and password you sign in to the e.BOX app with.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "emas": {
+        "title": "e.MAS car account",
+        "description": "Use the phone number and password you sign in to the PROTON e.MAS app with. Type the country code without + and the number without its leading 0, for example 60123456789 for 012-345 6789. The password is only used for this sign-in and is not stored.",
+        "data": {
+          "phone": "Phone number",
+          "password": "Password"
+        }
+      },
+      "emas_captcha": {
+        "title": "Type the code",
+        "description": "Type the characters in the picture below. A new picture appears after every wrong attempt.\n\n![code]({captcha_url})\n\n{server_message}",
+        "data": {
+          "captcha": "Code"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The account or password was not accepted.",
+      "cannot_connect": "Could not reach the Proton cloud. Check the Home Assistant logs.",
+      "login_rejected": "The sign-in was rejected. Usually the code was mistyped; try the new picture."
+    },
+    "abort": {
+      "already_configured": "This account is already set up.",
+      "reauth_successful": "Signed in again.",
+      "wrong_account": "That is a different account from the one being re-authenticated.",
+      "cannot_connect": "Could not reach the Proton cloud.",
+      "otp_required": "The e.MAS cloud wants an SMS code for this account. Sign in once in the e.MAS app with your password, then try again.",
+      "reset_password": "The e.MAS cloud asks you to reset your password. Do that in the e.MAS app, then try again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Polling",
+        "data": {
+          "scan_interval": "Poll every (seconds)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "charger_status": {
+        "name": "Status",
+        "state": {
+          "unavailable": "Unavailable",
+          "available": "Available",
+          "preparing": "Preparing",
+          "charging": "Charging",
+          "faulted": "Faulted",
+          "reserved": "Reserved",
+          "occupied": "Occupied",
+          "unknown": "Unknown"
+        }
+      },
+      "charging_power": {
+        "name": "Charging power"
+      },
+      "session_energy": {
+        "name": "Session energy"
+      },
+      "total_energy": {
+        "name": "Total energy"
+      },
+      "session_duration": {
+        "name": "Session duration"
+      },
+      "voltage_a": {
+        "name": "Voltage L1"
+      },
+      "voltage_b": {
+        "name": "Voltage L2"
+      },
+      "voltage_c": {
+        "name": "Voltage L3"
+      },
+      "current_a": {
+        "name": "Current L1"
+      },
+      "current_b": {
+        "name": "Current L2"
+      },
+      "current_c": {
+        "name": "Current L3"
+      },
+      "error_code": {
+        "name": "Error code"
+      },
+      "battery": {
+        "name": "Battery"
+      },
+      "range": {
+        "name": "Range"
+      },
+      "odometer": {
+        "name": "Odometer"
+      },
+      "charge_state": {
+        "name": "Charging state",
+        "state": {
+          "unknown": "Unknown",
+          "not_charging": "Not charging",
+          "ac_charging": "AC charging",
+          "ac_charging_stopped": "AC charging stopped",
+          "ac_charging_user_stopped": "AC charging stopped by user",
+          "ac_charging_completed": "AC charging complete",
+          "ac_heating": "Heating battery (AC)",
+          "ac_scheduled": "Scheduled AC charge",
+          "ac_error": "AC charging error",
+          "dc_charging": "DC charging",
+          "dc_fast_charging": "DC fast charging",
+          "dc_boost_charging": "DC boost charging",
+          "dc_charging_stopped": "DC charging stopped",
+          "dc_error": "DC charging error",
+          "wireless_charging": "Wireless charging",
+          "other": "Other"
+        }
+      },
+      "time_to_full": {
+        "name": "Time to full"
+      },
+      "charge_voltage": {
+        "name": "Charging voltage"
+      },
+      "charge_current": {
+        "name": "Charging current"
+      },
+      "outside_temperature": {
+        "name": "Outside temperature"
+      },
+      "cabin_temperature": {
+        "name": "Cabin temperature"
+      },
+      "tyre_pressure_front_left": {
+        "name": "Tyre pressure front left"
+      },
+      "tyre_pressure_front_right": {
+        "name": "Tyre pressure front right"
+      },
+      "tyre_pressure_rear_left": {
+        "name": "Tyre pressure rear left"
+      },
+      "tyre_pressure_rear_right": {
+        "name": "Tyre pressure rear right"
+      },
+      "distance_to_service": {
+        "name": "Distance to service"
+      },
+      "days_to_service": {
+        "name": "Days to service"
+      },
+      "last_update": {
+        "name": "Last update from car"
+      }
+    },
+    "binary_sensor": {
+      "charging": {
+        "name": "Charging"
+      },
+      "online": {
+        "name": "Online"
+      },
+      "lock": {
+        "name": "Lock"
+      },
+      "doors": {
+        "name": "Doors"
+      },
+      "windows": {
+        "name": "Windows"
+      },
+      "trunk": {
+        "name": "Boot"
+      },
+      "bonnet": {
+        "name": "Bonnet"
+      },
+      "sunroof": {
+        "name": "Sunroof"
+      },
+      "charge_port": {
+        "name": "Charge port lid"
+      },
+      "plugged_in": {
+        "name": "Plugged in"
+      },
+      "climate": {
+        "name": "Climate"
+      },
+      "tyre_warning": {
+        "name": "Tyre warning"
+      }
+    }
+  }
+}
