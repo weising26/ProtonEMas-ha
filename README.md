@@ -2,11 +2,13 @@
 
 Read your **PROTON e.MAS** car and **e.BOX** home charger in Home Assistant.
 Built from what the official apps do (see "How it talks to the cloud" below).
+Unofficial: not made by or affiliated with PROTON. The PROTON e.MAS logo is PROTON's
+trademark and is shown only to identify the car this works with.
 The charger can start and stop charging, switch plug and charge, and set its
 charging current, like the e.BOX app. For the car it also offers a **low-risk set of remote
 controls**: lock and unlock, flash lights, horn + lights, A/C on/off with
-temperature, start/stop charging, and window ventilation (windows partly down, like the app)
-and closing the windows. Remote start, opening the windows fully and the sunroof are not offered.
+temperature and run time, seat ventilation, start/stop charging, and window ventilation
+(windows partly down, like the app) and closing the windows. Remote start, opening the windows fully and the sunroof are not offered.
 
 > [!WARNING]
 > **Adding the e.MAS car logs your e.MAS phone app out.** The car cloud allows one
@@ -62,7 +64,9 @@ The charger's answers arrive on the same MQTT connection (`<deviceNumber>/s2c/co
 | Entity | What it sends (same as the app) |
 |---|---|
 | Car lock | `RDL-OFF` to lock, `RDU-ON` to unlock |
-| Air conditioning (climate) | Cool = `RCE-ON` with your target temperature and the car's default run time; Off = `RCE-OFF`; changing the temperature while it runs = `RCE-Temperature` |
+| Air conditioning (climate) | Cool = `RCE-ON` with your target temperature and the **A/C run time**; Off = `RCE-OFF`; changing the temperature while it runs = `RCE-Temperature` |
+| A/C run time (number, config) | minutes the A/C runs when turned on from Home Assistant, sent as the command's `duration`. Starts at the car's own default (`DEFAULT_START_TIME`, in the `car_default` attribute). The app has no picker for this and always sends the default, so 5–30 min is this integration's range, not the car's; the car may refuse or cap other values |
+| Driver / passenger seat ventilation (select) | Off = `RCE-VentilationDriverOFF` / `RCE-VentilationPassengerOFF`; Level 1–3 = `RCE-VentilationDriverON` / `RCE-VentilationPassengerON` with `rce.ventilation.driver` / `rce.ventilation.passenger`, like the app's A/C screen. Shows the level the car reports (`drvVentDetail` / `passVentDetail`). Only added when the car lists seat ventilation (`A001X006Y007-RSV` / `A001X006Y008-RCE`) |
 | Flash lights (button) | `RHL-LIGHT` |
 | Horn and lights (button, disabled by default) | `RHL-HornAndLight` |
 | Charging control (switch) | `RCS-ChargingStart` / `RCS-ChargingStop`; refuses to start when the car reports it isn't plugged in |
@@ -123,6 +127,9 @@ the check fails Home Assistant logs a warning and connects the same way. If any
 step fails, commands still work; only the answers are missing.
 
 ## Install
+
+Needs Home Assistant 2026.3 or newer for the e.MAS logo to show on the integration
+(older versions work, with a placeholder icon).
 
 **With HACS:** HACS → ⋮ → **Custom repositories** → add
 `https://github.com/weising26/ProtonEMas-ha` as type **Integration**, download

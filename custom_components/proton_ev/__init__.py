@@ -28,6 +28,7 @@ EBOX_PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.SWITCH, Plat
 EMAS_PLATFORMS = [
     Platform.SENSOR, Platform.BINARY_SENSOR, Platform.DEVICE_TRACKER,
     Platform.BUTTON, Platform.CLIMATE, Platform.LOCK, Platform.SWITCH,
+    Platform.NUMBER, Platform.SELECT,
 ]
 
 ProtonEvConfigEntry: TypeAlias = ConfigEntry[EboxCoordinator | EmasCoordinator]

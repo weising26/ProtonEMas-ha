@@ -567,3 +567,23 @@ def test_emas_ventilation_support():
     caps = [{"itemCode": "A001X001", "child": [{"itemCode": "A001X001Y020-RWS"}]}]
     assert ctl.supports(caps, ctl.CAP_VENTILATION) is True
     assert ctl.supports([{"itemCode": "A001X006Y001-RCE"}], ctl.CAP_VENTILATION) is False
+
+
+def test_emas_seat_ventilation_and_run_time():
+    assert ctl.seat_vent_command("driver", 2) == (
+        "RCE-VentilationDriverON", [{"key": "rce.ventilation.driver", "intVal": 2}]
+    )
+    assert ctl.seat_vent_command("passenger", 0) == ("RCE-VentilationPassengerOFF", None)
+    key, params = ctl.seat_vent_command("passenger", 3)
+    assert ctl.build_request(key, "VIN", parameters=params) == {
+        "serviceKey": "RCE-VentilationPassengerON", "vin": "VIN",
+        "parameters": [{"key": "rce.ventilation.passenger", "intVal": 3}],
+    }
+    # A/C on: temperature first, run time as duration (unchanged shape for the app's request).
+    assert ctl.build_request(ctl.AC_ON, "VIN", duration=15, temperature=22) == {
+        "serviceKey": "RCE-ON", "vin": "VIN", "duration": 15,
+        "parameters": [{"key": "rce.temp", "stringVal": "22.0"}],
+    }
+    assert car.seat_vent_level({"drvVentDetail": 3}, "driver") == 3
+    assert car.seat_vent_level({"passVentDetail": None}, "passenger") is None
+    assert ctl.supports([{"itemCode": "A001X006Y008-RCE"}], ctl.CAP_SEAT_VENT) is True

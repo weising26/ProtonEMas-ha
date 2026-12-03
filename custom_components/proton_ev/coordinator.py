@@ -252,6 +252,8 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self.api = api
         self._status_failing: set[str] = set()
         self.capabilities: dict[str, list[dict[str, Any]]] = {}
+        # A/C run time chosen in HA (minutes), per car; None = the car's default.
+        self.ac_duration: dict[str, int] = {}
         self._command_lock = asyncio.Lock()
         self._refresh_unsubs: list[Callable[[], None]] = []
         # The app's "Vehicle" notifications, newest first; None until read once.
@@ -436,8 +438,13 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     def ac_spec(self, vin: str) -> ctl.AcSpec:
         return ctl.ac_spec(self.capabilities.get(vin))
 
+    def ac_run_time(self, vin: str) -> int | None:
+        """Minutes the A/C runs: the HA setting, else the car's default (as the app sends)."""
+        return self.ac_duration.get(vin) or self.ac_spec(vin).duration
+
     async def async_command(
-        self, vin: str, service_key: str, *, duration: int | None = None, temperature: float | None = None
+        self, vin: str, service_key: str, *, duration: int | None = None, temperature: float | None = None,
+        parameters: list[dict[str, Any]] | None = None,
     ) -> None:
         """Send one remote command the way the app does: PIN check, command, then re-read status."""
         if self._command_lock.locked():
@@ -457,7 +464,9 @@ class EmasCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                             translation_domain=DOMAIN, translation_key="pin_failed",
                             translation_placeholders={"error": str(err)},
                         ) from err
-                request = ctl.build_request(service_key, vin, duration=duration, temperature=temperature)
+                request = ctl.build_request(
+                    service_key, vin, duration=duration, temperature=temperature, parameters=parameters
+                )
                 _LOGGER.debug("Sending e.MAS command %s", service_key)
                 response = await self.api.vehicle_control(request)
                 _LOGGER.info("e.MAS command %s accepted by the cloud: %s", service_key, response)

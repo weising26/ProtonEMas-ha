@@ -323,6 +323,29 @@
     "number": {
       "charging_current_limit": {
         "name": "Charging current limit"
+      },
+      "ac_run_time": {
+        "name": "A/C run time"
+      }
+    },
+    "select": {
+      "driver_seat_ventilation": {
+        "name": "Driver seat ventilation",
+        "state": {
+          "off": "Off",
+          "level_1": "Level 1",
+          "level_2": "Level 2",
+          "level_3": "Level 3"
+        }
+      },
+      "passenger_seat_ventilation": {
+        "name": "Passenger seat ventilation",
+        "state": {
+          "off": "Off",
+          "level_1": "Level 1",
+          "level_2": "Level 2",
+          "level_3": "Level 3"
+        }
       }
     }
   },

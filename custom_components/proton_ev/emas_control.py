@@ -24,11 +24,24 @@ CHARGE_START = "RCS-ChargingStart"
 CHARGE_STOP = "RCS-ChargingStop"
 VENTILATION_ON = "RWS-BreathableON"  # app: Command.OpenVentilation (windows partly down)
 VENTILATION_OFF = "RWS-OFF"  # app: Command.CloseVentilation (closes the windows)
+# Seat ventilation (app: Command.SetupSeatVentilation for one seat; level 1-3, 0 = off)
+SEAT_VENT = {
+    "driver": ("RCE-VentilationDriverON", "RCE-VentilationDriverOFF", "rce.ventilation.driver"),
+    "passenger": ("RCE-VentilationPassengerON", "RCE-VentilationPassengerOFF", "rce.ventilation.passenger"),
+}
+SEAT_VENT_LEVELS = (0, 1, 2, 3)  # the app cycles 3 -> 2 -> 1 -> 0 -> 3
 
 # Capability item codes (app: Capability.TurnOnAcVentilation / DisableVehicleControl / Ventilation)
 CAP_AC = "A001X006Y001-RCE"
 CAP_DISABLE_CONTROL = "D001X001Y024"
 CAP_VENTILATION = ("A001X001Y005-RWS", "A001X001Y020-RWS")
+CAP_SEAT_VENT = ("A001X006Y007-RSV", "A001X006Y008-RCE")  # app: Capability.TurnOnSeatVentilation
+
+# A/C run time in minutes. The app always sends the car's DEFAULT_START_TIME and has no picker,
+# so these bounds are ours, not the car's.
+AC_MIN_DURATION = 5
+AC_MAX_DURATION = 30
+AC_FALLBACK_DURATION = 10
 
 # App defaults (AirConditionerSettingsContract.State) when the car doesn't say.
 DEFAULT_MIN_TEMP = 15.5
@@ -43,15 +56,27 @@ def temperature_value(temperature: float) -> str:
 
 
 def build_request(
-    service_key: str, vin: str, *, duration: int | None = None, temperature: float | None = None
+    service_key: str, vin: str, *, duration: int | None = None, temperature: float | None = None,
+    parameters: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """CommandRequest as the app's JSON library writes it (null fields are left out)."""
     body: dict[str, Any] = {"serviceKey": service_key, "vin": vin}
     if duration is not None:
         body["duration"] = int(duration)
+    params = list(parameters or [])
     if temperature is not None:
-        body["parameters"] = [{"key": "rce.temp", "stringVal": temperature_value(temperature)}]
+        params.insert(0, {"key": "rce.temp", "stringVal": temperature_value(temperature)})
+    if params:
+        body["parameters"] = params
     return body
+
+
+def seat_vent_command(seat: str, level: int) -> tuple[str, list[dict[str, Any]] | None]:
+    """serviceKey and parameters for one seat, as a.u1.a builds SetupSeatVentilation."""
+    on, off, key = SEAT_VENT[seat]
+    if int(level) <= 0:
+        return off, None
+    return on, [{"key": key, "intVal": int(level)}]
 
 
 def _walk(capabilities: list[dict[str, Any]] | None):

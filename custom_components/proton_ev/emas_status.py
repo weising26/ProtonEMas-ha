@@ -197,3 +197,12 @@ def result_text(content: dict[str, Any]) -> str | None:
         return None
     parts = [str(content[k]) for k in ("title", "body", "message", "serviceResult") if content.get(k) not in (None, "")]
     return " | ".join(dict.fromkeys(parts))[:255] or None
+
+
+def seat_vent_level(s: dict[str, Any], seat: str) -> int | None:
+    """App: VehicleStatus.drvVentDetail / passVentDetail, 0 = off, 1-3 = fan level."""
+    value = s.get("drvVentDetail" if seat == "driver" else "passVentDetail")
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None

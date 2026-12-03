@@ -62,7 +62,8 @@ class EmasClimate(EmasEntity, ClimateEntity, RestoreEntity):
             await self.coordinator.async_command(self._vin, ctl.AC_OFF)
         else:
             await self.coordinator.async_command(
-                self._vin, ctl.AC_ON, duration=self._spec.duration, temperature=self._attr_target_temperature
+                self._vin, ctl.AC_ON, duration=self.coordinator.ac_run_time(self._vin),
+                temperature=self._attr_target_temperature,
             )
 
     async def async_turn_on(self) -> None:
