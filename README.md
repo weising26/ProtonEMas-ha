@@ -5,7 +5,8 @@ Built from what the official apps do (see "How it talks to the cloud" below).
 The charger can start and stop charging, switch plug and charge, and set its
 charging current, like the e.BOX app. For the car it also offers a **low-risk set of remote
 controls**: lock and unlock, flash lights, horn + lights, A/C on/off with
-temperature, and start/stop charging. Remote start, windows and sunroof are not offered.
+temperature, start/stop charging, and window ventilation (windows partly down, like the app)
+and closing the windows. Remote start, opening the windows fully and the sunroof are not offered.
 
 > [!WARNING]
 > **Adding the e.MAS car logs your e.MAS phone app out.** The car cloud allows one
@@ -54,7 +55,7 @@ The charger's answers arrive on the same MQTT connection (`<deviceNumber>/s2c/co
 | Outside / cabin temperature | |
 | Tyre pressure ×4 | kPa |
 | Distance / days to service, Last update from car | diagnostic |
-| Location | device tracker |
+| Location | device tracker, from the car's own GPS (`latitude` / `longitude` in its status), not Home Assistant's home location |
 
 **e.MAS car controls**
 
@@ -65,6 +66,7 @@ The charger's answers arrive on the same MQTT connection (`<deviceNumber>/s2c/co
 | Flash lights (button) | `RHL-LIGHT` |
 | Horn and lights (button, disabled by default) | `RHL-HornAndLight` |
 | Charging control (switch) | `RCS-ChargingStart` / `RCS-ChargingStop`; refuses to start when the car reports it isn't plugged in |
+| Window ventilation (switch) | on = `RWS-BreathableON` (the app's ventilation: windows partly down), off = `RWS-OFF` (closes the windows). Shows on while any window is open, so off also closes windows left open. Only added when the car lists the ventilation capability (`A001X001Y005-RWS` / `A001X001Y020-RWS`) |
 
 How a command works:
 

@@ -1,4 +1,4 @@
-"""Switches: car charging start/stop; e.BOX charging start/stop and plug and charge."""
+"""Switches: car charging start/stop and window ventilation; e.BOX charging start/stop and plug and charge."""
 
 from __future__ import annotations
 
@@ -35,6 +35,29 @@ class EmasChargingSwitch(EmasEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_command(self._vin, ctl.CHARGE_STOP)
+
+
+class EmasVentilationSwitch(EmasEntity, SwitchEntity):
+    """The app's window ventilation: on = RWS-BreathableON (windows partly down), off = RWS-OFF.
+
+    Shows on while the car reports any window open, so off also closes windows opened by hand.
+    """
+
+    _attr_translation_key = "window_ventilation"
+    _attr_icon = "mdi:window-open-variant"
+
+    def __init__(self, coordinator: EmasCoordinator, vin: str) -> None:
+        super().__init__(coordinator, vin, "window_ventilation")
+
+    @property
+    def is_on(self) -> bool | None:
+        return car.any_window_open(self._status)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_command(self._vin, ctl.VENTILATION_ON)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_command(self._vin, ctl.VENTILATION_OFF)
 
 
 class EboxChargingSwitch(EboxEntity, SwitchEntity):
@@ -119,7 +142,13 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     if isinstance(coordinator, EmasCoordinator):
-        async_add_entities(EmasChargingSwitch(coordinator, vin) for vin in coordinator.data)
+        entities: list[SwitchEntity] = [EmasChargingSwitch(coordinator, vin) for vin in coordinator.data]
+        entities += [
+            EmasVentilationSwitch(coordinator, vin)
+            for vin in coordinator.data
+            if ctl.supports(coordinator.capabilities.get(vin), ctl.CAP_VENTILATION)
+        ]
+        async_add_entities(entities)
     elif isinstance(coordinator, EboxCoordinator):
         async_add_entities(
             entity

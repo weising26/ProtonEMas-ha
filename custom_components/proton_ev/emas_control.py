@@ -3,7 +3,8 @@
 From com.malaysia.acosdk.rvc (a.u1.a builds CommandRequest from a Command;
 RemoteVehicleControlServiceImpl.prepareRequest fills the A/C duration from the
 car's capabilities). Only the low-risk set is wired up in Home Assistant:
-lock, lights, horn + lights, A/C on/off/temperature, charging start/stop.
+lock, lights, horn + lights, A/C on/off/temperature, charging start/stop,
+window ventilation (windows partly down) and closing the windows.
 """
 
 from __future__ import annotations
@@ -21,10 +22,13 @@ AC_OFF = "RCE-OFF"
 AC_TEMPERATURE = "RCE-Temperature"
 CHARGE_START = "RCS-ChargingStart"
 CHARGE_STOP = "RCS-ChargingStop"
+VENTILATION_ON = "RWS-BreathableON"  # app: Command.OpenVentilation (windows partly down)
+VENTILATION_OFF = "RWS-OFF"  # app: Command.CloseVentilation (closes the windows)
 
-# Capability item codes (app: Capability.TurnOnAcVentilation / DisableVehicleControl)
+# Capability item codes (app: Capability.TurnOnAcVentilation / DisableVehicleControl / Ventilation)
 CAP_AC = "A001X006Y001-RCE"
 CAP_DISABLE_CONTROL = "D001X001Y024"
+CAP_VENTILATION = ("A001X001Y005-RWS", "A001X001Y020-RWS")
 
 # App defaults (AirConditionerSettingsContract.State) when the car doesn't say.
 DEFAULT_MIN_TEMP = 15.5
@@ -74,6 +78,13 @@ def ability_values(capabilities: list[dict[str, Any]] | None, item_code: str) ->
 def control_disabled(capabilities: list[dict[str, Any]] | None) -> bool:
     """App: isRemoteControlAllowed -> false when the DisableVehicleControl item is present."""
     return find_capability(capabilities, CAP_DISABLE_CONTROL) is not None
+
+
+def supports(capabilities: list[dict[str, Any]] | None, item_codes: tuple[str, ...]) -> bool:
+    """True when the car lists one of the item codes, or when its capabilities couldn't be read."""
+    if not capabilities:
+        return True
+    return any(find_capability(capabilities, code) is not None for code in item_codes)
 
 
 def _float(value: Any) -> float | None:

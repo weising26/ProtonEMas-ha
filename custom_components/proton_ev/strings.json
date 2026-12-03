@@ -294,6 +294,9 @@
       "charging_control": {
         "name": "Charging control"
       },
+      "window_ventilation": {
+        "name": "Window ventilation"
+      },
       "charger_charging": {
         "name": "Charging",
         "state_attributes": {

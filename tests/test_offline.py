@@ -558,3 +558,12 @@ def test_ebox_current_pacing():
             await pacer.set(9, send, get)
 
     asyncio.run(scenario())
+
+
+def test_emas_ventilation_support():
+    assert ctl.build_request(ctl.VENTILATION_ON, "VIN") == {"serviceKey": "RWS-BreathableON", "vin": "VIN"}
+    assert ctl.build_request(ctl.VENTILATION_OFF, "VIN") == {"serviceKey": "RWS-OFF", "vin": "VIN"}
+    assert ctl.supports([], ctl.CAP_VENTILATION) is True  # capabilities unknown: offer it
+    caps = [{"itemCode": "A001X001", "child": [{"itemCode": "A001X001Y020-RWS"}]}]
+    assert ctl.supports(caps, ctl.CAP_VENTILATION) is True
+    assert ctl.supports([{"itemCode": "A001X006Y001-RCE"}], ctl.CAP_VENTILATION) is False
