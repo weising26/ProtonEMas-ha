@@ -74,7 +74,7 @@ EMAS_BINARY: tuple[ProtonBinaryDescription, ...] = (
     ),
     ProtonBinaryDescription(
         key="charge_port", translation_key="charge_port", device_class=BinarySensorDeviceClass.OPENING,
-        value_fn=car.charge_lid_open,
+        value_fn=car.charge_lid_open, attrs_fn=car.charge_lid_details,
     ),
     ProtonBinaryDescription(
         key="plugged_in", translation_key="plugged_in", device_class=BinarySensorDeviceClass.PLUG,

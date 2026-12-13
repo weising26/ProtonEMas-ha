@@ -62,6 +62,12 @@ def charge_lid_open(s: dict[str, Any]) -> bool | None:
     return _open(s.get("dcOrAcDcChargeLidStatus"), 2)  # app: isChargingCapClose -> == 2
 
 
+def charge_lid_details(s: dict[str, Any]) -> dict[str, Any]:
+    """Raw lid values (2 = closed). On an e.MAS 7 both stayed 2 while the lid was open
+    and while charging, so they are shown to spot whether either ever changes."""
+    return {"lid_status": s.get("dcOrAcDcChargeLidStatus"), "ac_lid_status": s.get("acChargeLidStatus")}
+
+
 def door_details(s: dict[str, Any]) -> dict[str, Any]:
     return {f"door_{d.lower()}": s.get(f"doorOpenStatus{d}") for d in DOORS} | {
         f"lock_{d.lower()}": s.get(f"doorLockStatus{d}") for d in DOORS

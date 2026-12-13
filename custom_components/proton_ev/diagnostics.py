@@ -8,10 +8,14 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
 from . import ProtonEvConfigEntry
-from .const import CONF_ACCESS_TOKEN, CONF_DEVICE_ID, CONF_EMAIL, CONF_PASSWORD_ENC, CONF_PHONE, CONF_PIN_MD5
+from .const import (
+    CONF_ACCESS_TOKEN, CONF_DEVICE_ID, CONF_EMAIL, CONF_PASSWORD_ENC, CONF_PHONE, CONF_PIN_MD5,
+    CONF_PUSH_APP_SECRET, CONF_PUSH_DEVICE_ID, CONF_PUSH_INSTALL_ID, CONF_PUSH_MQTT_PASSWORD, CONF_PUSH_UNIQUELY_ID,
+)
 
 TO_REDACT = {
     CONF_ACCESS_TOKEN, CONF_DEVICE_ID, CONF_EMAIL, CONF_PASSWORD_ENC, CONF_PHONE, CONF_PIN_MD5,
+    CONF_PUSH_APP_SECRET, CONF_PUSH_DEVICE_ID, CONF_PUSH_INSTALL_ID, CONF_PUSH_MQTT_PASSWORD, CONF_PUSH_UNIQUELY_ID,
     "vin", "plateNo", "customPlateNo", "userId", "latitude", "longitude", "altitude",
     "deviceNumber", "deviceName", "vehicleName", "vehicleModelUrl", "networkName",
 }
